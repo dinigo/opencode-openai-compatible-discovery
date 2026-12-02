@@ -37,7 +37,7 @@ jobs:
           npm install --global @opencode/cli@2.4.3
           npm run test:package -- "$RUNNER_TEMP/package/"*.tgz
       - if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: npm-package
           path: ${{ runner.temp }}/package/*.tgz
