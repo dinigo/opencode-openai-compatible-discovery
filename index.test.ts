@@ -1,7 +1,9 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import type { Model, Plugin } from "@opencode/plugin"
+import { type Model, type Plugin, Provider } from "@opencode/plugin"
 
+import { readProviders } from "./configuration.ts"
+import { discoverModels } from "./discovery.ts"
 import plugin from "./index.ts"
 import type { ProviderEditor } from "./registry.ts"
 
@@ -29,16 +31,7 @@ function response(data: unknown, ok = true, headers?: Record<string, string>): R
 
 function providerContext(options: Record<string, unknown> = {}, existingModels: MockModel[] = []) {
   const transforms: Array<(editor: ProviderEditor) => void> = []
-  const state = new Map<string, MockProviderRecord>()
-  if (existingModels.length > 0) {
-    state.set("local", {
-      id: "local",
-      package: "configured-runtime",
-      activation: "disabled",
-      settings: { keep: true },
-      models: new Map(existingModels.map((model) => [model.id, model])),
-    })
-  }
+  let state = new Map<string, MockProviderRecord>()
   let reloads = 0
   const editor = {
     get(id: string) {
@@ -65,20 +58,35 @@ function providerContext(options: Record<string, unknown> = {}, existingModels: 
     },
   } as unknown as ProviderEditor
 
+  function replay() {
+    state = new Map()
+    if (existingModels.length > 0) {
+      state.set("local", {
+        id: "local",
+        package: "configured-runtime",
+        activation: "disabled",
+        settings: { keep: true },
+        models: new Map(existingModels.map((model) => [model.id, model])),
+      })
+    }
+    for (const callback of transforms) callback(editor)
+  }
+
   const ctx = {
     options: { baseURL: "http://provider.test/v1", ...options },
     provider: {
       async transform(callback: (editor: ProviderEditor) => void) {
         transforms.push(callback)
-        callback(editor)
+        replay()
       },
       async reload() {
         reloads += 1
-        for (const callback of transforms) callback(editor)
+        replay()
       },
     },
-    editor,
-    state,
+    get state() {
+      return state
+    },
     get reloads() {
       return reloads
     },
@@ -148,18 +156,34 @@ test("uses independent discovery timing for the top-level provider and array ent
   assert.deepEqual(refreshDelays, [30_000, 120_000, 60_000])
 })
 
-test("rejects invalid discovery timing before starting discovery", async () => {
+test("rejects invalid discovery timing before starting discovery", () => {
   for (const option of ["refreshMs", "timeoutMs"]) {
     for (const value of [0, -1, 1.5, 2_147_483_648, "3000", null]) {
-      const ctx = providerContext({
-        baseURL: undefined,
-        providers: [{ providerID: "team", baseURL: "http://team.test/v1", [option]: value }],
-      })
-      await assert.rejects(async () => plugin.setup?.(asPluginContext(ctx)), {
-        message: `${option} for provider team must be an integer from 1 to 2147483647 milliseconds`,
-      })
+      assert.throws(
+        () => readProviders({ providers: [{ providerID: "team", baseURL: "http://team.test/v1", [option]: value }] }),
+        { message: `${option} for provider team must be an integer from 1 to 2147483647 milliseconds` },
+      )
     }
   }
+})
+
+test("checks normalized provider IDs and keeps configuration local to each provider", () => {
+  const team = { baseURL: "http://team.test/v1", providerID: "team" }
+  assert.throws(() => readProviders({ ...team, providers: [{ ...team, providerID: " team " }] }), /unique providerID/)
+  assert.throws(() => readProviders({ providers: [{ baseURL: " " }] }), /providers\[0\]\.baseURL/)
+  assert.throws(() => readProviders({ ...team, includeModels: [" "] }), /includeModels/)
+  assert.deepEqual(readProviders({ baseURL: " " }), [])
+
+  const [local, shared] = readProviders({
+    baseURL: "http://provider.test/v1/",
+    apiKey: "fixture-key",
+    includeModels: [],
+    providers: [team],
+  })
+  assert.equal(local.baseURL, "http://provider.test/v1")
+  assert.equal(local.includeModels?.size, 0)
+  assert.equal(shared.includeModels, undefined)
+  assert.equal(shared.apiKey, "")
 })
 
 test("removes a discovered model after an authoritative empty refresh", async (t) => {
@@ -190,7 +214,7 @@ test("removes a discovered model after an authoritative empty refresh", async (t
   await new Promise((resolve) => setImmediate(resolve))
 
   assert.equal(ctx.reloads, 1)
-  assert.deepEqual([...getLocal(ctx).models.keys()], [])
+  assert.equal(ctx.state.has("local"), false)
 })
 
 test("limits discovery to exact configured IDs on startup and refresh", async (t) => {
@@ -497,6 +521,59 @@ test("retries a changed snapshot after provider publication fails", async (t) =>
   assert.equal(getModel(ctx, "retry").limit.context, 16384)
 })
 
+test("restores a failed publication before publishing another provider's refresh", async (t) => {
+  const firstReload = Promise.withResolvers<void>()
+  const timers = new Map<number, () => void>()
+  let version = "old"
+  const originalFetch = globalThis.fetch
+  const originalSetTimeout = globalThis.setTimeout
+  const originalWarn = console.warn
+  t.after(() => {
+    firstReload.resolve()
+    globalThis.fetch = originalFetch
+    globalThis.setTimeout = originalSetTimeout
+    console.warn = originalWarn
+  })
+  globalThis.fetch = async (url) => response({ data: [model(`${new URL(String(url)).hostname}-${version}`)] })
+  globalThis.setTimeout = ((callback: () => void, ms: number) => {
+    timers.set(ms, callback)
+    return ms as unknown as ReturnType<typeof setTimeout>
+  }) as typeof setTimeout
+  console.warn = () => {}
+
+  const ctx = providerContext({
+    refreshMs: 100,
+    providers: [{ baseURL: "http://team.test/v1", providerID: "team", refreshMs: 200 }],
+  })
+  const stop = await plugin.setup(asPluginContext(ctx))
+  t.after(() => stop?.())
+  const reload = ctx.provider.reload
+  ctx.provider.reload = async () => {
+    await reload()
+    if (ctx.reloads === 1) {
+      await firstReload.promise
+      throw new Error("reload failed after replay")
+    }
+  }
+
+  version = "new"
+  timers.get(100)?.()
+  timers.get(200)?.()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(ctx.reloads, 1)
+  assert.deepEqual([...(ctx.state.get("team")?.models.keys() ?? [])], ["team.test-old"])
+
+  firstReload.resolve()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(ctx.reloads, 3)
+  assert.deepEqual([...getLocal(ctx).models.keys()], ["provider.test-old"])
+  assert.deepEqual([...(ctx.state.get("team")?.models.keys() ?? [])], ["team.test-new"])
+
+  timers.get(100)?.()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual([...getLocal(ctx).models.keys()], ["provider.test-new"])
+})
+
 test("startup failure is retained until a later authoritative inventory arrives", async (t) => {
   let available = false
   let nextTimer: (() => void) | undefined
@@ -773,12 +850,8 @@ test("enriches LM Studio models via /api/v1/models and falls back to /api/v0/mod
 
 test("enriches single-model llama.cpp servers via meta and /props", async (t) => {
   const originalFetch = globalThis.fetch
-  const originalSetTimeout = globalThis.setTimeout
-  const originalClearTimeout = globalThis.clearTimeout
   t.after(() => {
     globalThis.fetch = originalFetch
-    globalThis.setTimeout = originalSetTimeout
-    globalThis.clearTimeout = originalClearTimeout
   })
   globalThis.fetch = async (url) => {
     const href = String(url)
@@ -792,16 +865,45 @@ test("enriches single-model llama.cpp servers via meta and /props", async (t) =>
       data: [{ id: "llama-vision.gguf", owned_by: "llamacpp" }],
     })
   }
-  globalThis.setTimeout = (() => 1 as unknown as ReturnType<typeof setTimeout>) as unknown as typeof setTimeout
-  globalThis.clearTimeout = () => {}
-
-  const ctx = providerContext()
-  const stop = await plugin.setup(asPluginContext(ctx))
-  t.after(() => stop?.())
-
-  const llama = getModel(ctx, "llama-vision.gguf")
+  const snapshot = await discoverModels({
+    baseURL: "http://provider.test/v1",
+    providerID: Provider.ID.make("local"),
+    apiKey: "",
+    timeoutMs: 3000,
+    signal: new AbortController().signal,
+  })
+  assert.ok(snapshot.available)
+  const [llama] = snapshot.models
+  assert.equal(llama.id, "llama-vision.gguf")
   assert.deepEqual(llama.limit, { context: 16384, output: 0 })
   assert.deepEqual(llama.capabilities, { tools: true, input: ["text", "image"], output: ["text"] })
+})
+
+test("selecting one model does not make a multi-model llama.cpp catalogue eligible for /props", async (t) => {
+  const originalFetch = globalThis.fetch
+  t.after(() => {
+    globalThis.fetch = originalFetch
+  })
+  const requests: string[] = []
+  globalThis.fetch = async (url) => {
+    requests.push(String(url))
+    return response({ data: [{ id: "chat.gguf", owned_by: "llamacpp" }, { id: "other.gguf" }] })
+  }
+
+  const snapshot = await discoverModels({
+    baseURL: "http://provider.test/v1",
+    providerID: Provider.ID.make("local"),
+    apiKey: "",
+    timeoutMs: 3000,
+    signal: new AbortController().signal,
+    includeModels: new Set(["chat.gguf"]),
+  })
+  assert.ok(snapshot.available)
+  assert.deepEqual(
+    snapshot.models.map(({ id }) => id),
+    ["chat.gguf"],
+  )
+  assert.deepEqual(requests, ["http://provider.test/v1/models"])
 })
 
 test("falls back to LM Studio /api/v0/models when /api/v1/models returns 404", async (t) => {

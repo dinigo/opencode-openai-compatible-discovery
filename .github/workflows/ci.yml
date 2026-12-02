@@ -32,6 +32,11 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: package.json
+      - if: matrix.check == 'Package smoke test'
+        uses: actions/setup-node@v6
+        with:
+          node-version: "26.14.0"
+          package-manager-cache: false
       - if: matrix.check == 'Unit tests'
         run: |
           bun install --frozen-lockfile
@@ -41,7 +46,7 @@ jobs:
           bun install --global --trust @opencode/cli@2.4.3 &
           cli_install=$!
           mkdir -p "$RUNNER_TEMP/package"
-          bun pm pack --ignore-scripts --destination "$RUNNER_TEMP/package"
+          npm pack --pack-destination "$RUNNER_TEMP/package"
           wait "$cli_install"
           export PATH="$(bun pm bin --global):$PATH"
           bun run test:package "$RUNNER_TEMP/package/"*.tgz

@@ -96,7 +96,7 @@ use `opencode-openai-compatible-discovery@0.1.0` to pin the first release once p
 bun install --frozen-lockfile
 pre-commit run --all-files
 bun test
-bun pm pack
+npm pack
 bun run test:package ./opencode-openai-compatible-discovery-0.1.0.tgz
 ```
 

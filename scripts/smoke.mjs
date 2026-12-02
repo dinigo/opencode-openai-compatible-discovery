@@ -54,6 +54,7 @@ try {
           options: {
             baseURL: `http://127.0.0.1:${inventoryPort}/v1`,
             apiKey: token,
+            refreshMs: 250,
             providers: fixtures.slice(1).map(({ path, id, name, includeModels }) => ({
               baseURL: `http://127.0.0.1:${inventoryPort}${path}`,
               apiKey: token,
@@ -93,27 +94,41 @@ try {
       headers: { authorization: `Basic ${Buffer.from(`opencode:${token}`).toString("base64")}` },
       signal: AbortSignal.timeout(2000),
     }).catch(() => undefined)
-  const deadline = Date.now() + 45_000
-  let discovered = false
-  while (Date.now() < deadline && host.exitCode === null) {
-    const [modelResponse, providerResponse] = await Promise.all([request("/api/model"), request("/api/provider")])
-    if (modelResponse?.ok && providerResponse?.ok) {
-      const { data: models } = await modelResponse.json()
-      const { data: providers } = await providerResponse.json()
-      discovered = fixtures.every(
+  async function waitForRegistry(matches, description) {
+    const deadline = Date.now() + 45_000
+    while (Date.now() < deadline && host.exitCode === null) {
+      const [modelResponse, providerResponse] = await Promise.all([request("/api/model"), request("/api/provider")])
+      if (modelResponse?.ok && providerResponse?.ok) {
+        const { data: models } = await modelResponse.json()
+        const { data: providers } = await providerResponse.json()
+        if (matches(models, providers)) return
+      }
+      await delay(500)
+    }
+    assert.fail(`Packaged plugin did not ${description}\n${logs}`)
+  }
+
+  await waitForRegistry(
+    (models, providers) =>
+      fixtures.every(
         ({ id, name, model, includeModels }) =>
           providers.some((entry) => entry.id === id && entry.name === name) &&
           models.some((entry) => entry.providerID === id && entry.id === model) &&
           models.some((entry) => entry.providerID === id && entry.id === "extra-model") === !includeModels,
-      )
-      if (discovered) break
-    }
-    await delay(500)
-  }
-  assert(discovered, `Packaged plugin did not register the expected providers and models\n${logs}`)
-  console.log(
-    `OpenCode discovered ${fixtures.map(({ id, model }) => `${id}/${model}`).join(", ")} from the installed tarball`,
+      ),
+    "register the expected providers and models",
   )
+
+  const [local] = fixtures
+  const previousModel = local.model
+  local.model = "refreshed-model"
+  await waitForRegistry(
+    (models) =>
+      models.some((entry) => entry.providerID === local.id && entry.id === local.model) &&
+      !models.some((entry) => entry.providerID === local.id && entry.id === previousModel),
+    "replace the old local model on refresh",
+  )
+  console.log(`OpenCode discovered providers and refreshed ${local.id}/${local.model} from the installed tarball`)
 } finally {
   if (host) {
     host.kill("SIGKILL")
