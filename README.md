@@ -33,18 +33,22 @@ Then configure the endpoint in `~/.config/opencode/opencode.jsonc`:
 }
 ```
 
-`baseURL` is required. `apiKey` is optional; when provided, it is sent as a bearer token to inventory requests.
+| Option         | Default                                         | Description                                                                                  |
+| -------------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `baseURL`      | None (required per provider)                    | Base URL of the OpenAI-compatible API, including `/v1` if required by the endpoint.          |
+| `apiKey`       | None                                            | Optional bearer token for inventory requests.                                                |
+| `providerID`   | `local`                                         | Unique provider ID and model prefix (`<providerID>/<model-id>`).                             |
+| `providerName` | `Local` for `local`; otherwise the `providerID` | Display name for a new provider. An existing name is preserved unless explicitly overridden. |
+| `refreshMs`    | `60000` (60 seconds)                            | Wait after a discovery pass finishes before starting the next one.                           |
+| `timeoutMs`    | `3000` (3 seconds)                              | Timeout per discovery HTTP request, including requests to enrich metadata.                   |
+| `providers`    | None                                            | Optional array of provider configurations; available only at the top level of `options`.     |
+
 The endpoint should return OpenAI-compatible model records from `GET <baseURL>/models`. Temporary discovery failures
-keep the last successfully published inventory. Tool calling defaults to enabled when
-the inventory does not specify support; an endpoint can set `capabilities.tools: false` on a model to disable it.
+keep the last successfully published inventory. Tool calling defaults to enabled when the inventory does not specify
+support; an endpoint can set `capabilities.tools: false` on a model to disable it.
 
-Each provider can set `refreshMs` (delay before the next discovery pass, default `60000`) and `timeoutMs` (timeout
-per discovery HTTP request, including metadata enrichment, default `3000`). Both are optional integers in milliseconds
-from `1` to `2147483647`. Discovery first runs immediately; the refresh delay applies after a pass finishes.
-
-By default, the provider has ID `local` and appears as **Local**. Set `providerID` to change the model prefix and
-`providerName` to change the display name. A custom ID without a display name uses the ID as its name. Select a model
-as `<providerID>/<model-id>`.
+Both `refreshMs` and `timeoutMs` must be integers in milliseconds from `1` to `2147483647`. The first discovery pass
+runs immediately.
 
 For multiple endpoints, configure one plugin entry with a `providers` array. Use a unique `providerID` for each
 endpoint. If you also keep the top-level `baseURL`, it configures one additional provider. The top-level timing
