@@ -117,13 +117,13 @@ Tests and the smoke check run on the PR. Semantic-release updates the package ve
 a version bump. Update dependencies manually when needed; `bun audit` checks the Bun lockfile, including transitive
 dependencies.
 
+The original `v0.1.0` GitHub release already records the first npm publication and is the versioning baseline.
+
 ### One-time setup
 
 1. Protect `main` with a required PR and the `Validate package` status check from GitHub Actions. Require branches to be
    up to date before merging and disallow bypasses.
-2. The Release workflow records the already-published npm version `0.1.0` in GitHub. It verifies the tarball's integrity
-   and creates the `v0.1.0` tag and GitHub release on the original commit. It does not publish that version again.
-3. Use the GitHub environment `npm`, restricted to `main` and without required reviewers. In the npm package's
+2. Use the GitHub environment `npm`, restricted to `main` and without required reviewers. In the npm package's
    [Trusted Publishing settings](https://docs.npmjs.com/trusted-publishers/), authorize this repository's `release.yml`
    workflow and the `npm` environment, with permission for `npm publish`. Set `NPM_RELEASES_ENABLED=true` once ready,
    and publish the next version within two days to validate the trusted publisher configuration.
