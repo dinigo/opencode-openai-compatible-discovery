@@ -35,17 +35,14 @@ export interface NormalizedModelMetadata {
 
 export type JSONResult = { available: true; data: unknown; headers: Headers } | { available: false; reason: string }
 
-export interface AdapterFetchContext {
+interface AdapterFetchContext {
   baseURL: string
-  headers: Headers
   loadJSON: (url: string) => Promise<JSONResult>
 }
 
-export interface ModelMetadataAdapter {
-  readonly name: string
+interface ModelMetadataAdapter {
   matches(entries: readonly RawModelEntry[], headers: Headers): boolean
-  extract?(entry: RawModelEntry): NormalizedModelMetadata
-  enrich?(
+  enrich(
     entries: readonly RawModelEntry[],
     ctx: AdapterFetchContext,
   ): Promise<ReadonlyMap<string, NormalizedModelMetadata>>
@@ -59,7 +56,7 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null
 }
 
-export function positiveInteger(...values: unknown[]): number | undefined {
+function positiveInteger(...values: unknown[]): number | undefined {
   for (const value of values) {
     if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return value
   }
@@ -83,7 +80,7 @@ function readInputModalities(entry: RawModelEntry): string[] | undefined {
   return stringArray(entry.input_modalities) ?? stringArray(entry.architecture?.input_modalities)
 }
 
-function extractInlineMetadata(entry: RawModelEntry): NormalizedModelMetadata {
+export function extractInlineMetadata(entry: RawModelEntry): NormalizedModelMetadata {
   const metadata: NormalizedModelMetadata = {}
 
   const modalities = readInputModalities(entry)
@@ -145,12 +142,6 @@ function extractInlineMetadata(entry: RawModelEntry): NormalizedModelMetadata {
   return metadata
 }
 
-export const genericAdapter: ModelMetadataAdapter = {
-  name: "generic",
-  matches: () => true,
-  extract: extractInlineMetadata,
-}
-
 interface RawOmlxStatusModel {
   id?: unknown
   model_alias?: unknown
@@ -198,8 +189,7 @@ function omlxStatusReasoning(status: RawOmlxStatusModel | undefined): string[] {
   return [...DEFAULT_EFFORTS]
 }
 
-export const omlxAdapter: ModelMetadataAdapter = {
-  name: "omlx",
+const omlxAdapter: ModelMetadataAdapter = {
   matches(entries, headers) {
     const server = `${headers.get("server") ?? ""} ${headers.get("x-powered-by") ?? ""}`.toLowerCase()
     return server.includes("omlx") || entries.some((entry) => entry?.owned_by === "omlx")
@@ -301,8 +291,7 @@ function parseLmStudioModels(data: unknown): Map<string, NormalizedModelMetadata
   return enriched
 }
 
-export const lmStudioAdapter: ModelMetadataAdapter = {
-  name: "lm-studio",
+const lmStudioAdapter: ModelMetadataAdapter = {
   matches(entries, headers) {
     const server = `${headers.get("server") ?? ""} ${headers.get("x-powered-by") ?? ""}`.toLowerCase()
     if (server.includes("lm-studio") || server.includes("lm studio") || server.includes("lmstudio")) return true
@@ -328,8 +317,7 @@ export const lmStudioAdapter: ModelMetadataAdapter = {
   },
 }
 
-export const llamaCppAdapter: ModelMetadataAdapter = {
-  name: "llama.cpp",
+const llamaCppAdapter: ModelMetadataAdapter = {
   matches(entries, headers) {
     const server = (headers.get("server") ?? "").toLowerCase()
     if (server.includes("llama-cpp") || server.includes("llama.cpp") || server.includes("llama-server")) return true

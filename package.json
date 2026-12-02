@@ -20,9 +20,9 @@
     "index.js",
     "index.ts",
     "adapters.ts",
+    "configuration.ts",
     "discovery.ts",
-    "inventory.ts",
-    "lifecycle.ts",
+    "publication.ts",
     "registry.ts",
     "README.md"
   ],
