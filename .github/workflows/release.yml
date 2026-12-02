@@ -24,7 +24,7 @@ jobs:
       tag: ${{ steps.retry.outputs.tag || steps.release.outputs.tag_name }}
     steps:
       - if: inputs.retry_tag == ''
-        uses: actions/create-github-app-token@v2
+        uses: actions/create-github-app-token@v3
         id: app
         with:
           app-id: ${{ vars.RELEASE_APP_ID }}
@@ -71,7 +71,7 @@ jobs:
         with:
           node-version: "26.14.0"
           package-manager-cache: false
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: npm-package
       - env:
