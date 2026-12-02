@@ -29,12 +29,14 @@ export function publishSnapshot(
   providerID: Provider.ID,
   runtime: string,
   settings: Record<string, unknown>,
+  providerName?: string,
 ): Set<string> {
   if (!snapshot.available) return new Set(managedIDs)
   const existing = editor.get(providerID)
   if (existing) {
     const reconciled = reconcileModels(existing.models, snapshot.models, managedIDs)
     editor.update(providerID, (provider) => {
+      if (providerName !== undefined) provider.name = providerName
       provider.package = runtime
       provider.activation = "enabled"
       provider.settings = { ...provider.settings, ...settings }
@@ -46,7 +48,7 @@ export function publishSnapshot(
   editor.add({
     info: {
       id: providerID,
-      name: "Local",
+      name: providerName ?? (providerID === "local" ? "Local" : providerID),
       activation: "enabled",
       package: runtime,
       settings,

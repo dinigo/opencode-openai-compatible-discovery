@@ -7,16 +7,21 @@ import { join, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 
 const name = "opencode-openai-compatible-discovery"
-const model = "packaged-discovery-smoke"
 const token = "fixture-key"
+const fixtures = [
+  { path: "/v1", id: "local", name: "Local", model: "packaged-discovery-smoke" },
+  { path: "/team/v1", id: "team-llm", name: "Team models", model: "shared-model" },
+  { path: "/lab/v1", id: "lab-llm", name: "lab-llm", model: "shared-model" },
+]
 const root = await mkdtemp(join(tmpdir(), "opencode-plugin-smoke-"))
 const inventory = createServer((request, response) => {
-  if (request.url !== "/v1/models" || request.headers.authorization !== `Bearer ${token}`) {
+  const fixture = fixtures.find(({ path }) => request.url === `${path}/models`)
+  if (!fixture || request.headers.authorization !== `Bearer ${token}`) {
     response.writeHead(401).end()
     return
   }
   response.writeHead(200, { "content-type": "application/json" })
-  response.end(JSON.stringify({ data: [{ id: model }] }))
+  response.end(JSON.stringify({ data: [{ id: fixture.model }] }))
 })
 
 function listen(server) {
@@ -46,7 +51,16 @@ try {
       plugins: [
         {
           package: `./node_modules/${name}`,
-          options: { baseURL: `http://127.0.0.1:${inventoryPort}/v1`, apiKey: token },
+          options: {
+            baseURL: `http://127.0.0.1:${inventoryPort}/v1`,
+            apiKey: token,
+            providers: fixtures.slice(1).map(({ path, id, name }) => ({
+              baseURL: `http://127.0.0.1:${inventoryPort}${path}`,
+              apiKey: token,
+              providerID: id,
+              ...(name !== id ? { providerName: name } : {}),
+            })),
+          },
         },
       ],
     }),
@@ -73,24 +87,31 @@ try {
       logs = (logs + text).slice(-6000)
     })
 
-  const deadline = Date.now() + 45_000
-  let discovered = false
-  while (Date.now() < deadline && host.exitCode === null) {
-    const response = await fetch(`http://127.0.0.1:${port}/api/model`, {
+  const request = (path) =>
+    fetch(`http://127.0.0.1:${port}${path}`, {
       headers: { authorization: `Basic ${Buffer.from(`opencode:${token}`).toString("base64")}` },
       signal: AbortSignal.timeout(2000),
     }).catch(() => undefined)
-    if (response?.ok) {
-      const { data: models } = await response.json()
-      if (models?.some((entry) => entry.providerID === "local" && entry.id === model)) {
-        discovered = true
-        break
-      }
+  const deadline = Date.now() + 45_000
+  let discovered = false
+  while (Date.now() < deadline && host.exitCode === null) {
+    const [modelResponse, providerResponse] = await Promise.all([request("/api/model"), request("/api/provider")])
+    if (modelResponse?.ok && providerResponse?.ok) {
+      const { data: models } = await modelResponse.json()
+      const { data: providers } = await providerResponse.json()
+      discovered = fixtures.every(
+        ({ id, name, model }) =>
+          providers.some((entry) => entry.id === id && entry.name === name) &&
+          models.some((entry) => entry.providerID === id && entry.id === model),
+      )
+      if (discovered) break
     }
     await delay(500)
   }
-  assert(discovered, `Packaged plugin did not contribute ${model}\n${logs}`)
-  console.log(`OpenCode discovered local/${model} from the installed tarball`)
+  assert(discovered, `Packaged plugin did not register the expected providers and models\n${logs}`)
+  console.log(
+    `OpenCode discovered ${fixtures.map(({ id, model }) => `${id}/${model}`).join(", ")} from the installed tarball`,
+  )
 } finally {
   if (host) {
     host.kill("SIGKILL")

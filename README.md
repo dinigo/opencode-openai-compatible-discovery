@@ -36,7 +36,37 @@ The endpoint should return OpenAI-compatible model records from `GET <baseURL>/m
 keep the last successfully published inventory. The plugin refreshes every minute. Tool calling defaults to enabled when
 the inventory does not specify support; an endpoint can set `capabilities.tools: false` on a model to disable it.
 
-The plugin contributes provider ID `local`, so select a discovered model as `local/<model-id>`.
+By default, the provider has ID `local` and appears as **Local**. Set `providerID` to change the model prefix and
+`providerName` to change the display name. A custom ID without a display name uses the ID as its name. Select a model
+as `<providerID>/<model-id>`.
+
+For multiple endpoints, configure one plugin entry with a `providers` array. Use a unique `providerID` for each
+endpoint. If you also keep the top-level `baseURL`, it configures one additional provider.
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "opencode-openai-compatible-discovery@latest",
+      "options": {
+        "providers": [
+          {
+            "providerID": "workstation",
+            "providerName": "Workstation",
+            "baseURL": "http://127.0.0.1:8001/v1"
+          },
+          {
+            "providerID": "team-llm",
+            "providerName": "Team models",
+            "baseURL": "https://llm.example.com/v1",
+            "apiKey": "{env:TEAM_LLM_API_KEY}"
+          }
+        ]
+      }
+    }
+  ]
+}
+```
 
 CI tests the installed package with OpenCode **2.4.3**. The `@latest` entry follows new versions automatically;
 use `opencode-openai-compatible-discovery@0.1.0` to pin the first release once published.
