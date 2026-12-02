@@ -101,9 +101,11 @@ for the V2 plugin contract and [plugin management](https://opencode.ai/docs/plug
 
 ## Releasing
 
-Once enabled, each update to `main` triggers [semantic-release](https://semantic-release.org/). All changes are eligible
-for a patch release, including documentation and CI changes, regardless of the commit title's type. If several merges
-land before a release runs, semantic-release can publish them together from the latest `main` commit.
+Once enabled, each update to `main` triggers [semantic-release](https://semantic-release.org/). Use [Conventional
+Commits](https://www.conventionalcommits.org/) for commit messages and PR titles so squash merges preserve the type.
+Use `feat`, `fix`, `perf`, or `revert` for changes to the published plugin; these trigger a patch release. CI-only
+(`ci`), documentation (`docs`), test-only (`test`), and maintenance (`chore`) changes do not bump the version.
+If several merges land before a release runs, semantic-release can publish them together from the latest `main` commit.
 It publishes via npm Trusted Publishing and creates the GitHub release. Tests and the smoke check run on the PR.
 The version in the repository's `package.json` is used for the initial publication; semantic-release updates it for
 publishing without committing a version bump. Update dependencies manually when needed; `bun audit` checks the Bun
