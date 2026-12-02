@@ -20,7 +20,7 @@ function readDuration(value: unknown, fallback: number, option: string, provider
 }
 
 function readProvider(options: Record<string, unknown>, baseURL: string) {
-  const { providerID = DEFAULT_PROVIDER_ID, providerName, apiKey } = options
+  const { providerID = DEFAULT_PROVIDER_ID, providerName, apiKey, includeModels } = options
   if (typeof providerID !== "string" || !/^[\w.-]+$/.test(providerID.trim())) {
     throw new Error("providerID must contain only letters, digits, underscores, hyphens, or dots")
   }
@@ -28,6 +28,12 @@ function readProvider(options: Record<string, unknown>, baseURL: string) {
     throw new Error("providerName must be a non-empty string")
   }
   const id = Provider.ID.make(providerID.trim())
+  if (
+    includeModels !== undefined &&
+    (!Array.isArray(includeModels) || includeModels.some((modelID) => typeof modelID !== "string" || !modelID.trim()))
+  ) {
+    throw new Error(`includeModels for provider ${id} must be an array of non-empty model IDs`)
+  }
   return {
     providerID: id,
     providerName: providerName?.trim(),
@@ -35,6 +41,7 @@ function readProvider(options: Record<string, unknown>, baseURL: string) {
     apiKey: typeof apiKey === "string" ? apiKey.trim() : "",
     refreshMs: readDuration(options.refreshMs, DEFAULT_REFRESH_MS, "refreshMs", id),
     timeoutMs: readDuration(options.timeoutMs, DEFAULT_TIMEOUT_MS, "timeoutMs", id),
+    includeModels: includeModels === undefined ? undefined : new Set<string>(includeModels),
   }
 }
 
@@ -61,8 +68,8 @@ export default Plugin.define({
     const controller = new AbortController()
     const { signal } = controller
     const sources = await Promise.all(
-      providers.map(async ({ providerID, providerName, baseURL, apiKey, refreshMs, timeoutMs }) => {
-        const load = () => discoverModels({ baseURL, apiKey, signal, timeoutMs, providerID })
+      providers.map(async ({ providerID, providerName, baseURL, apiKey, refreshMs, timeoutMs, includeModels }) => {
+        const load = () => discoverModels({ baseURL, apiKey, signal, timeoutMs, providerID, includeModels })
         return {
           providerID,
           providerName,

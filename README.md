@@ -33,26 +33,31 @@ Then configure the endpoint in `~/.config/opencode/opencode.jsonc`:
 }
 ```
 
-| Option         | Default                                         | Description                                                                                  |
-| -------------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `baseURL`      | None (required per provider)                    | Base URL of the OpenAI-compatible API, including `/v1` if required by the endpoint.          |
-| `apiKey`       | None                                            | Optional bearer token for inventory requests.                                                |
-| `providerID`   | `local`                                         | Unique provider ID and model prefix (`<providerID>/<model-id>`).                             |
-| `providerName` | `Local` for `local`; otherwise the `providerID` | Display name for a new provider. An existing name is preserved unless explicitly overridden. |
-| `refreshMs`    | `60000` (60 seconds)                            | Wait after a discovery pass finishes before starting the next one.                           |
-| `timeoutMs`    | `3000` (3 seconds)                              | Timeout per discovery HTTP request, including requests to enrich metadata.                   |
-| `providers`    | None                                            | Optional array of provider configurations; available only at the top level of `options`.     |
+| Option          | Default                                         | Description                                                                                  |
+| --------------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `baseURL`       | None (required per provider)                    | Base URL of the OpenAI-compatible API, including `/v1` if required by the endpoint.          |
+| `apiKey`        | None                                            | Optional bearer token for inventory requests.                                                |
+| `providerID`    | `local`                                         | Unique provider ID and model prefix (`<providerID>/<model-id>`).                             |
+| `providerName`  | `Local` for `local`; otherwise the `providerID` | Display name for a new provider. An existing name is preserved unless explicitly overridden. |
+| `includeModels` | All discoverable chat models                    | Optional list of exact model IDs to discover for this provider.                              |
+| `refreshMs`     | `60000` (60 seconds)                            | Wait after a discovery pass finishes before starting the next one.                           |
+| `timeoutMs`     | `3000` (3 seconds)                              | Timeout per discovery HTTP request, including requests to enrich metadata.                   |
+| `providers`     | None                                            | Optional array of provider configurations; available only at the top level of `options`.     |
 
 The endpoint should return OpenAI-compatible model records from `GET <baseURL>/models`. Temporary discovery failures
 keep the last successfully published inventory. Tool calling defaults to enabled when the inventory does not specify
 support; an endpoint can set `capabilities.tools: false` on a model to disable it.
 
+Use `includeModels` to limit which models from a shared endpoint appear in OpenCode. IDs are case-sensitive and
+match the `id` returned by `/models`, without an added provider prefix. An empty list discovers no models and leaves
+manually configured models alone. The filter applies on startup and on every refresh.
+
 Both `refreshMs` and `timeoutMs` must be integers in milliseconds from `1` to `2147483647`. The first discovery pass
 runs immediately.
 
 For multiple endpoints, configure one plugin entry with a `providers` array. Use a unique `providerID` for each
-endpoint. If you also keep the top-level `baseURL`, it configures one additional provider. The top-level timing
-options apply only to that provider; entries in `providers` use their own values or the defaults.
+endpoint. If you also keep the top-level `baseURL`, it configures one additional provider. The top-level filter and
+timing options apply only to that provider; entries in `providers` use their own values or the defaults.
 
 ```jsonc
 {
@@ -71,6 +76,7 @@ options apply only to that provider; entries in `providers` use their own values
             "providerName": "Team models",
             "baseURL": "https://llm.example.com/v1",
             "apiKey": "{env:TEAM_LLM_API_KEY}",
+            "includeModels": ["team/general-chat", "team/coding"],
             "refreshMs": 120000,
             "timeoutMs": 10000
           }

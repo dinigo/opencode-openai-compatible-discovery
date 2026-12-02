@@ -10,7 +10,7 @@ const name = "opencode-openai-compatible-discovery"
 const token = "fixture-key"
 const fixtures = [
   { path: "/v1", id: "local", name: "Local", model: "packaged-discovery-smoke" },
-  { path: "/team/v1", id: "team-llm", name: "Team models", model: "shared-model" },
+  { path: "/team/v1", id: "team-llm", name: "Team models", model: "shared-model", includeModels: ["shared-model"] },
   { path: "/lab/v1", id: "lab-llm", name: "lab-llm", model: "shared-model" },
 ]
 const root = await mkdtemp(join(tmpdir(), "opencode-plugin-smoke-"))
@@ -21,7 +21,7 @@ const inventory = createServer((request, response) => {
     return
   }
   response.writeHead(200, { "content-type": "application/json" })
-  response.end(JSON.stringify({ data: [{ id: fixture.model }] }))
+  response.end(JSON.stringify({ data: [{ id: fixture.model }, { id: "extra-model" }] }))
 })
 
 function listen(server) {
@@ -54,10 +54,11 @@ try {
           options: {
             baseURL: `http://127.0.0.1:${inventoryPort}/v1`,
             apiKey: token,
-            providers: fixtures.slice(1).map(({ path, id, name }) => ({
+            providers: fixtures.slice(1).map(({ path, id, name, includeModels }) => ({
               baseURL: `http://127.0.0.1:${inventoryPort}${path}`,
               apiKey: token,
               providerID: id,
+              includeModels,
               ...(name !== id ? { providerName: name } : {}),
             })),
           },
@@ -100,9 +101,10 @@ try {
       const { data: models } = await modelResponse.json()
       const { data: providers } = await providerResponse.json()
       discovered = fixtures.every(
-        ({ id, name, model }) =>
+        ({ id, name, model, includeModels }) =>
           providers.some((entry) => entry.id === id && entry.name === name) &&
-          models.some((entry) => entry.providerID === id && entry.id === model),
+          models.some((entry) => entry.providerID === id && entry.id === model) &&
+          models.some((entry) => entry.providerID === id && entry.id === "extra-model") === !includeModels,
       )
       if (discovered) break
     }

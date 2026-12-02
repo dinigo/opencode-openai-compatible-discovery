@@ -193,6 +193,40 @@ test("removes a discovered model after an authoritative empty refresh", async (t
   assert.deepEqual([...getLocal(ctx).models.keys()], [])
 })
 
+test("limits discovery to exact configured IDs on startup and refresh", async (t) => {
+  let inventory = [model("team/chat"), model("Team/chat"), model("other")]
+  let nextTimer: (() => void) | undefined
+  const originalFetch = globalThis.fetch
+  const originalSetTimeout = globalThis.setTimeout
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    globalThis.setTimeout = originalSetTimeout
+  })
+  globalThis.fetch = async () => response({ data: inventory })
+  globalThis.setTimeout = ((callback: () => void) => {
+    nextTimer = callback
+    return 1 as unknown as ReturnType<typeof setTimeout>
+  }) as typeof setTimeout
+
+  const configured = { id: "manual", modelID: "manual", providerID: "local" } as unknown as MockModel
+  const ctx = providerContext({ includeModels: ["team/chat"] }, [configured])
+  const stop = await plugin.setup(asPluginContext(ctx))
+  t.after(() => stop?.())
+  assert.deepEqual([...getLocal(ctx).models.keys()], ["manual", "team/chat"])
+
+  inventory = [model("team/chat"), model("new-excluded-model")]
+  nextTimer?.()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(ctx.reloads, 0)
+  assert.deepEqual([...getLocal(ctx).models.keys()], ["manual", "team/chat"])
+
+  inventory = [model("new-excluded-model")]
+  nextTimer?.()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(ctx.reloads, 1)
+  assert.deepEqual([...getLocal(ctx).models.keys()], ["manual"])
+})
+
 test("does not invent reasoning variants when optional status discovery fails", async (t) => {
   const originalFetch = globalThis.fetch
   const originalSetTimeout = globalThis.setTimeout

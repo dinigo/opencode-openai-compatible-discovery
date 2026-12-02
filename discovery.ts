@@ -16,6 +16,7 @@ export interface DiscoverModelsOptions {
   signal: AbortSignal
   timeoutMs: number
   providerID: Provider.ID
+  includeModels?: ReadonlySet<string>
 }
 
 async function loadJSON(url: string, apiKey: string, signal: AbortSignal, timeoutMs: number): Promise<JSONResult> {
@@ -47,6 +48,7 @@ export async function discoverModels({
   signal,
   timeoutMs,
   providerID,
+  includeModels,
 }: DiscoverModelsOptions): Promise<DiscoverySnapshot> {
   const fetchJSON = (url: string) => loadJSON(url, apiKey, signal, timeoutMs)
   const inventory = await fetchJSON(`${baseURL}/models`)
@@ -67,8 +69,6 @@ export async function discoverModels({
     return { available: false, reason: "aborted" }
   }
 
-  return {
-    available: true,
-    models: normalizeInventory(entries, enrichment, providerID, adapter),
-  }
+  const models = normalizeInventory(entries, enrichment, providerID, adapter)
+  return { available: true, models: includeModels ? models.filter(({ id }) => includeModels.has(id)) : models }
 }
