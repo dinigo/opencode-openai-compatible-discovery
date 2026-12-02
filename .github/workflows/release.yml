@@ -1,0 +1,92 @@
+name: Release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      retry_tag:
+        description: Existing GitHub release tag to retry publishing to npm (leave empty to run Release Please)
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-release-main
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main' && vars.RELEASE_APP_ID != '' && vars.NPM_RELEASES_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      ref: ${{ steps.retry.outputs.sha || steps.release.outputs.sha }}
+      tag: ${{ steps.retry.outputs.tag || steps.release.outputs.tag_name }}
+    steps:
+      - if: inputs.retry_tag == ''
+        uses: actions/create-github-app-token@v2
+        id: app
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+      - if: inputs.retry_tag == ''
+        uses: googleapis/release-please-action@v5
+        id: release
+        with:
+          token: ${{ steps.app.outputs.token }}
+          config-file: .github/release-please-config.json
+          manifest-file: .github/.release-please-manifest.json
+      - if: inputs.retry_tag != ''
+        id: retry
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.retry_tag }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease --jq 'select(.isDraft == false and .isPrerelease == false)' | grep -q .
+          SHA=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+          STATUS=$(gh api "repos/$GITHUB_REPOSITORY/compare/$SHA...main" --jq .status)
+          [[ "$STATUS" == ahead || "$STATUS" == identical ]]
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  validate:
+    if: needs.plan.outputs.ref != ''
+    needs: plan
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.plan.outputs.ref }}
+
+  publish:
+    needs: [plan, validate]
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "26.14.0"
+          package-manager-cache: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: npm-package
+      - env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          packages=(*.tgz)
+          [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]]
+          manifest=$(tar -xOf "${packages[0]}" package/package.json)
+          name=$(jq -er .name <<< "$manifest")
+          version=$(jq -er .version <<< "$manifest")
+          [[ "$name" == opencode-openai-compatible-discovery && "v$version" == "$TAG" ]]
+          archive_integrity="sha512-$(openssl dgst -sha512 -binary "${packages[0]}" | openssl base64 -A)"
+          status=$(curl --silent --show-error --output "$RUNNER_TEMP/npm-version.json" --write-out '%{http_code}' "https://registry.npmjs.org/$name/$version")
+          case "$status" in
+            200) [[ $(jq -er .dist.integrity "$RUNNER_TEMP/npm-version.json") == "$archive_integrity" ]] ;;
+            404) npm publish "${packages[0]}" --access public ;;
+            *) echo "Could not check npm version: HTTP $status" >&2; exit 1 ;;
+          esac

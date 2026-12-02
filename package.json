@@ -1,0 +1,42 @@
+{
+  "name": "opencode-openai-compatible-discovery",
+  "version": "0.1.0",
+  "description": "Discover models from OpenAI-compatible local and self-hosted endpoints in OpenCode V2.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dinigo/opencode-openai-compatible-discovery.git"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./index.ts"
+  },
+  "files": [
+    "index.ts",
+    "adapters.ts",
+    "discovery.ts",
+    "inventory.ts",
+    "lifecycle.ts",
+    "registry.ts",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test",
+    "test:package": "node scripts/smoke.mjs",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@opencode/plugin": "^2.4.3"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.9",
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  }
+}

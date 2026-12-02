@@ -1,0 +1,28 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: check-added-large-files
+      - id: detect-private-key
+
+  - repo: local
+    hooks:
+      - id: biome-check
+        name: Biome check (format, lint, syntax)
+        entry: npx biome check --write --no-errors-on-unmatched --files-ignore-unknown=true
+        language: system
+        exclude: (^|/)(package-lock\.json|\.agents/|AGENTS\.md$)
+      - id: typecheck
+        name: TypeScript typecheck
+        entry: npm run typecheck
+        language: system
+        pass_filenames: false
+        files: (\.[cm]?[jt]s$|tsconfig\.json$|package(-lock)?\.json$)
+      - id: node-test
+        name: Run tests (node --test)
+        entry: npm test
+        language: system
+        pass_filenames: false
+        files: (\.[cm]?[jt]s$|package(-lock)?\.json$)

@@ -1,0 +1,762 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import type { Model, Plugin } from "@opencode/plugin"
+
+import plugin from "./index.ts"
+import type { ProviderEditor } from "./registry.ts"
+
+type MockModel = Model.Info & { marker?: string }
+
+interface MockProviderRecord {
+  id: string
+  name?: string
+  package: string
+  activation: string
+  settings: Record<string, unknown>
+  models: Map<string, MockModel>
+}
+
+function response(data: unknown, ok = true, headers?: Record<string, string>): Response {
+  return {
+    ok,
+    status: ok ? 200 : 500,
+    headers: new Headers(headers),
+    async json() {
+      return data
+    },
+  } as Response
+}
+
+function providerContext(options: Record<string, unknown> = {}, existingModels: MockModel[] = []) {
+  const transforms: Array<(editor: ProviderEditor) => void> = []
+  const state = new Map<string, MockProviderRecord>()
+  if (existingModels.length > 0) {
+    state.set("local", {
+      id: "local",
+      package: "configured-runtime",
+      activation: "disabled",
+      settings: { keep: true },
+      models: new Map(existingModels.map((model) => [model.id, model])),
+    })
+  }
+  let reloads = 0
+  const editor = {
+    get(id: string) {
+      return state.get(id)
+    },
+    add(provider: {
+      info: { id: string; name: string; package: string; activation: string; settings: Record<string, unknown> }
+      models: readonly MockModel[]
+    }) {
+      state.set(provider.info.id, {
+        ...provider.info,
+        models: new Map(provider.models.map((model) => [model.id, model])),
+      })
+    },
+    update(id: string, update: (provider: MockProviderRecord) => void) {
+      const provider = state.get(id)
+      if (provider) update(provider)
+    },
+    models: {
+      set(id: string, models: readonly MockModel[]) {
+        const provider = state.get(id)
+        if (provider) provider.models = new Map(models.map((model) => [model.id, model]))
+      },
+    },
+  } as unknown as ProviderEditor
+
+  const ctx = {
+    options: { baseURL: "http://provider.test/v1", ...options },
+    provider: {
+      async transform(callback: (editor: ProviderEditor) => void) {
+        transforms.push(callback)
+        callback(editor)
+      },
+      async reload() {
+        reloads += 1
+        for (const callback of transforms) callback(editor)
+      },
+    },
+    editor,
+    state,
+    get reloads() {
+      return reloads
+    },
+  }
+  return ctx
+}
+
+function asPluginContext(ctx: ReturnType<typeof providerContext>): Plugin.Context {
+  return ctx as unknown as Plugin.Context
+}
+
+function getLocal(ctx: ReturnType<typeof providerContext>): MockProviderRecord {
+  const local = ctx.state.get("local")
+  assert.ok(local, "expected local provider to be registered")
+  return local
+}
+
+function getModel(ctx: ReturnType<typeof providerContext>, id: string): MockModel {
+  const model = getLocal(ctx).models.get(id)
+  assert.ok(model, `expected model ${id} to be registered`)
+  return model
+}
+
+function model(id: string, overrides: Record<string, unknown> = {}) {
+  return {
+    id,
+    model_type: "llm",
+    input_modalities: ["text"],
+    max_model_len: 8192,
+    ...overrides,
+  }
+}
+
+test("removes a discovered model after an authoritative empty refresh", async (t) => {
+  let inventory = [model("alpha")]
+  let nextTimer: (() => void) | undefined
+  const originalFetch = globalThis.fetch
+  const originalSetTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+  })
+  globalThis.fetch = async () => response({ data: inventory })
+  globalThis.setTimeout = ((callback: () => void) => {
+    nextTimer = callback
+    return 1 as unknown as ReturnType<typeof setTimeout>
+  }) as typeof setTimeout
+  globalThis.clearTimeout = () => {}
+
+  const ctx = providerContext()
+  const stop = await plugin.setup(asPluginContext(ctx))
+  t.after(() => stop?.())
+  assert.deepEqual([...getLocal(ctx).models.keys()], ["alpha"])
+
+  inventory = []
+  nextTimer?.()
+  await new Promise((resolve) => setImmediate(resolve))
+
+  assert.equal(ctx.reloads, 1)
+  assert.deepEqual([...getLocal(ctx).models.keys()], [])
+})
+
+test("does not invent reasoning variants when optional status discovery fails", async (t) => {
+  const originalFetch = globalThis.fetch
+  const originalSetTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+  })
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith("/models/status")) throw new Error("offline")
+    return response({ data: [model("reasoner", { owned_by: "omlx" })] })
+  }
+  globalThis.setTimeout = (() => 1 as unknown as ReturnType<typeof setTimeout>) as unknown as typeof setTimeout
+  globalThis.clearTimeout = () => {}
+
+  const ctx = providerContext()
+  const stop = await plugin.setup(asPluginContext(ctx))
+  t.after(() => stop?.())
+
+  assert.deepEqual(getModel(ctx, "reasoner").variants, [])
+})
+
+test("refresh updates discovery-owned models while preserving configured models", async (t) => {
+  let inventory = [model("configured", { max_model_len: 100 }), model("managed", { max_model_len: 200 })]
+  let nextTimer: (() => void) | undefined
+  const originalFetch = globalThis.fetch
+  const originalSetTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+  })
+  globalThis.fetch = async () => response({ data: inventory })
+  globalThis.setTimeout = ((callback: () => void) => {
+    nextTimer = callback
+    return 1 as unknown as ReturnType<typeof setTimeout>
+  }) as typeof setTimeout
+  globalThis.clearTimeout = () => {}
+
+  const configured = {
+    id: "configured",
+    modelID: "configured",
+    providerID: "local",
+    limit: { context: 99, output: 7 },
+    marker: "user-owned",
+  } as unknown as MockModel
+  const ctx = providerContext({}, [configured])
+  const stop = await plugin.setup(asPluginContext(ctx))
+  t.after(() => stop?.())
+
+  assert.equal(getModel(ctx, "configured").marker, "user-owned")
+  assert.equal(getModel(ctx, "managed").limit.context, 200)
+
+  inventory = [model("configured", { max_model_len: 300 }), model("managed", { max_model_len: 400 })]
+  nextTimer?.()
+  await new Promise((resolve) => setImmediate(resolve))
+
+  assert.equal(getModel(ctx, "configured").marker, "user-owned")
+  assert.equal(getModel(ctx, "configured").limit.context, 99)
+  assert.equal(getModel(ctx, "managed").limit.context, 400)
+  assert.equal(getLocal(ctx).package, "@opencode/ai/providers/openai-compatible")
+  assert.deepEqual(getLocal(ctx).settings, {
+    keep: true,
+    baseURL: "http://provider.test/v1",
+  })
+})
+
+test("keeps the last authoritative snapshot when a refresh request fails", async (t) => {
+  let requestShouldFail = false
+  let nextTimer: (() => void) | undefined
+  const originalFetch = globalThis.fetch
+  const originalSetTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+  })
+  globalThis.fetch = async () => {
+    if (requestShouldFail) throw new Error("network down")
+    return response({ data: [model("stable")] })
+  }
+  globalThis.setTimeout = ((callback: () => void) => {
+    nextTimer = callback
+    return 1 as unknown as ReturnType<typeof setTimeout>
+  }) as typeof setTimeout
+  globalThis.clearTimeout = () => {}
+
+  const ctx = providerContext()
+  const stop = await plugin.setup(asPluginContext(ctx))
+  t.after(() => stop?.())
+  requestShouldFail = true
+
+  nextTimer?.()
+  await new Promise((resolve) => setImmediate(resolve))
+
+  assert.equal(ctx.reloads, 0)
+  assert.deepEqual([...getLocal(ctx).models.keys()], ["stable"])
+})
+
+test("classifies capability, limit, and reasoning metadata into the published record", async (t) => {
+  const originalFetch = globalThis.fetch
+  const originalSetTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+  })
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith("/models/status")) {
+      return response({
+        models: [
+          {
+            id: "base-id",
+            model_alias: "qwen",
+            profile_api_name: "deep",
+            reasoning_levels: ["low", "ui-toggle", "max"],
+          },
+        ],
+      })
+    }
+    return response({
+      data: [
+        model("qwen:deep", {
+          model_type: "vlm",
+          input_modalities: ["text", "image"],
+          owned_by: "omlx",
+          max_model_len: 32768,
+        }),
+      ],
+    })
+  }
+  globalThis.setTimeout = (() => 1 as unknown as ReturnType<typeof setTimeout>) as unknown as typeof setTimeout
+  globalThis.clearTimeout = () => {}
+
+  const ctx = providerContext()
+  const stop = await plugin.setup(asPluginContext(ctx))
+  t.after(() => stop?.())
+  const published = getModel(ctx, "qwen:deep")
+
+  assert.deepEqual(published.capabilities, {
+    tools: true,
+    input: ["text", "image"],
+    output: ["text"],
+  })
+  assert.deepEqual(published.limit, { context: 32768, output: 0 })
+  assert.deepEqual(published.variants, [
+    { id: "low", settings: { reasoningEffort: "low" } },
+    { id: "max", settings: { reasoningEffort: "max" } },
+  ])
+})
+
+test("discovers standard OpenAI model records with only an id", async (t) => {
+  const originalFetch = globalThis.fetch
+  const originalSetTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+  })
+  globalThis.fetch = async () =>
+    response({
+      data: [{ id: "standard-chat-model" }, { id: "embedding-model", model_type: "embedding" }],
+    })
+  globalThis.setTimeout = (() => 1 as unknown as ReturnType<typeof setTimeout>) as unknown as typeof setTimeout
+  globalThis.clearTimeout = () => {}
+
+  const ctx = providerContext()
+  const stop = await plugin.setup(asPluginContext(ctx))
+  t.after(() => stop?.())
+
+  assert.deepEqual([...getLocal(ctx).models.keys()], ["standard-chat-model"])
+})
+
+test("keeps tool calling available when the inventory omits capability metadata", async (t) => {
+  const originalFetch = globalThis.fetch
+  const originalSetTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+  })
+  globalThis.fetch = async () =>
+    response({
+      data: [{ id: "tools-unspecified" }, { id: "tools-disabled", capabilities: { tools: false } }],
+    })
+  globalThis.setTimeout = (() => 1 as unknown as ReturnType<typeof setTimeout>) as unknown as typeof setTimeout
+  globalThis.clearTimeout = () => {}
+
+  const ctx = providerContext()
+  const stop = await plugin.setup(asPluginContext(ctx))
+  t.after(() => stop?.())
+
+  assert.equal(getModel(ctx, "tools-unspecified").capabilities.tools, true)
+  assert.equal(getModel(ctx, "tools-disabled").capabilities.tools, false)
+})
+
+test("filters explicitly typed models whose supplied input modalities exclude text", async (t) => {
+  const originalFetch = globalThis.fetch
+  const originalSetTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+  })
+  globalThis.fetch = async () =>
+    response({
+      data: [
+        { id: "text-chat", model_type: "llm", input_modalities: ["text"] },
+        { id: "image-only", model_type: "vlm", input_modalities: ["image"] },
+      ],
+    })
+  globalThis.setTimeout = (() => 1 as unknown as ReturnType<typeof setTimeout>) as unknown as typeof setTimeout
+  globalThis.clearTimeout = () => {}
+
+  const ctx = providerContext()
+  const stop = await plugin.setup(asPluginContext(ctx))
+  t.after(() => stop?.())
+
+  assert.deepEqual([...getLocal(ctx).models.keys()], ["text-chat"])
+})
+
+test("retries a changed snapshot after provider publication fails", async (t) => {
+  let inventory = [model("retry")]
+  let nextTimer: (() => void) | undefined
+  let rejectReload = true
+  const originalFetch = globalThis.fetch
+  const originalSetTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  const originalWarn = console.warn
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+    console.warn = originalWarn
+  })
+  globalThis.fetch = async () => response({ data: inventory })
+  globalThis.setTimeout = ((callback: () => void) => {
+    nextTimer = callback
+    return 1 as unknown as ReturnType<typeof setTimeout>
+  }) as typeof setTimeout
+  globalThis.clearTimeout = () => {}
+  console.warn = () => {}
+
+  const ctx = providerContext()
+  const stop = await plugin.setup(asPluginContext(ctx))
+  t.after(() => stop?.())
+  const reload = ctx.provider.reload
+  ctx.provider.reload = async () => {
+    if (rejectReload) throw new Error("reload failed")
+    return reload()
+  }
+
+  inventory = [model("retry", { max_model_len: 16384 })]
+  nextTimer?.()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(getModel(ctx, "retry").limit.context, 8192)
+
+  rejectReload = false
+  nextTimer?.()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(getModel(ctx, "retry").limit.context, 16384)
+})
+
+test("startup failure is retained until a later authoritative inventory arrives", async (t) => {
+  let available = false
+  let nextTimer: (() => void) | undefined
+  const originalFetch = globalThis.fetch
+  const originalSetTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+  })
+  globalThis.fetch = async () => {
+    if (!available) throw new Error("not running")
+    return response({ data: [model("late")] })
+  }
+  globalThis.setTimeout = ((callback: () => void) => {
+    nextTimer = callback
+    return 1 as unknown as ReturnType<typeof setTimeout>
+  }) as typeof setTimeout
+  globalThis.clearTimeout = () => {}
+
+  const ctx = providerContext()
+  const stop = await plugin.setup(asPluginContext(ctx))
+  t.after(() => stop?.())
+  assert.equal(ctx.state.has("local"), false)
+
+  available = true
+  nextTimer?.()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual([...getLocal(ctx).models.keys()], ["late"])
+})
+
+test("cleanup aborts discovery and clears the refresh timer", async (t) => {
+  let observedSignal: AbortSignal | null | undefined
+  let clearCalls = 0
+  const originalFetch = globalThis.fetch
+  const originalSetTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+  })
+  globalThis.fetch = async (_url, options) => {
+    observedSignal = options?.signal
+    return response({ data: [model("cleanup")] })
+  }
+  globalThis.setTimeout = (() => 42 as unknown as ReturnType<typeof setTimeout>) as unknown as typeof setTimeout
+  globalThis.clearTimeout = (timer) => {
+    assert.equal(timer, 42 as unknown as ReturnType<typeof setTimeout>)
+    clearCalls += 1
+  }
+
+  const stop = await plugin.setup(asPluginContext(providerContext()))
+  stop?.()
+
+  assert.equal(clearCalls, 1)
+  assert.equal(observedSignal?.aborted, true)
+})
+
+test("enriches oMLX models with extra /v1/models/status metadata and filters helper/non-chat status entries", async (t) => {
+  const originalFetch = globalThis.fetch
+  const originalSetTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+  })
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith("/models/status")) {
+      return response({
+        data: [
+          {
+            id: "vlm-raw",
+            model_alias: "vision-chat",
+            model_type: "vlm",
+            max_context_window: 131072,
+            max_tokens: 8192,
+            reasoning_effort_options: ["low", "high", "off"],
+          },
+          {
+            id: "explicit-efforts",
+            max_context_window: 65536,
+            max_tokens: 4096,
+          },
+          {
+            id: "helper-model",
+            model_type: "llm",
+            is_helper: true,
+          },
+          {
+            id: "embed-model",
+            model_type: "embedding",
+          },
+        ],
+      })
+    }
+    return response({
+      data: [
+        { id: "vision-chat", owned_by: "omlx" },
+        { id: "explicit-efforts", owned_by: "omlx", max_model_len: 32768, reasoning: { efforts: ["medium"] } },
+        { id: "helper-model", owned_by: "omlx" },
+        { id: "embed-model", owned_by: "omlx" },
+      ],
+    })
+  }
+  globalThis.setTimeout = (() => 1 as unknown as ReturnType<typeof setTimeout>) as unknown as typeof setTimeout
+  globalThis.clearTimeout = () => {}
+
+  const ctx = providerContext()
+  const stop = await plugin.setup(asPluginContext(ctx))
+  t.after(() => stop?.())
+
+  const models = getLocal(ctx).models
+  assert.deepEqual([...models.keys()], ["explicit-efforts", "vision-chat"])
+
+  const vision = getModel(ctx, "vision-chat")
+  assert.deepEqual(vision.limit, { context: 131072, output: 8192 })
+  assert.deepEqual(vision.capabilities, { tools: true, input: ["text", "image"], output: ["text"] })
+  assert.deepEqual(vision.variants, [
+    { id: "low", settings: { reasoningEffort: "low" } },
+    { id: "high", settings: { reasoningEffort: "high" } },
+  ])
+
+  const explicit = getModel(ctx, "explicit-efforts")
+  assert.deepEqual(explicit.limit, { context: 32768, output: 4096 })
+  assert.deepEqual(explicit.variants, [{ id: "medium", settings: { reasoningEffort: "medium" } }])
+})
+
+test("filters non-chat MTPLX models using the inline capability field", async (t) => {
+  const originalFetch = globalThis.fetch
+  const originalSetTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+  })
+  globalThis.fetch = async () =>
+    response({
+      data: [
+        { id: "mtplx-qwen38-27b", capability: "chat" },
+        { id: "qwen3-embedding", capability: "embedding" },
+        { id: "qwen3-reranker", capability: "rerank" },
+      ],
+    })
+  globalThis.setTimeout = (() => 1 as unknown as ReturnType<typeof setTimeout>) as unknown as typeof setTimeout
+  globalThis.clearTimeout = () => {}
+
+  const ctx = providerContext()
+  const stop = await plugin.setup(asPluginContext(ctx))
+  t.after(() => stop?.())
+
+  assert.deepEqual([...getLocal(ctx).models.keys()], ["mtplx-qwen38-27b"])
+})
+
+test("extracts inline extended metadata from /v1/models across OpenAI-compatible formats", async (t) => {
+  const originalFetch = globalThis.fetch
+  const originalSetTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+  })
+  globalThis.fetch = async () =>
+    response({
+      data: [
+        {
+          id: "openrouter-style",
+          context_length: 131072,
+          max_output_tokens: 16384,
+          architecture: { input_modalities: ["text", "image"] },
+        },
+        {
+          id: "lmstudio-inline",
+          type: "llm",
+          max_context_length: 65536,
+          max_completion_tokens: 4096,
+          capabilities: {
+            vision: true,
+            trained_for_tool_use: false,
+            reasoning: { allowed_options: ["low", "high", "off"] },
+          },
+        },
+        {
+          id: "array-caps",
+          context_window: 32768,
+          capabilities: ["vision", "tool_use"],
+        },
+        {
+          id: "typed-embedding",
+          type: "embedding",
+        },
+      ],
+    })
+  globalThis.setTimeout = (() => 1 as unknown as ReturnType<typeof setTimeout>) as unknown as typeof setTimeout
+  globalThis.clearTimeout = () => {}
+
+  const ctx = providerContext()
+  const stop = await plugin.setup(asPluginContext(ctx))
+  t.after(() => stop?.())
+
+  assert.deepEqual([...getLocal(ctx).models.keys()], ["array-caps", "lmstudio-inline", "openrouter-style"])
+
+  const openrouter = getModel(ctx, "openrouter-style")
+  assert.deepEqual(openrouter.limit, { context: 131072, output: 16384 })
+  assert.deepEqual(openrouter.capabilities, { tools: true, input: ["text", "image"], output: ["text"] })
+
+  const lmInline = getModel(ctx, "lmstudio-inline")
+  assert.deepEqual(lmInline.limit, { context: 65536, output: 4096 })
+  assert.deepEqual(lmInline.capabilities, { tools: false, input: ["text", "image"], output: ["text"] })
+  assert.deepEqual(lmInline.variants, [
+    { id: "low", settings: { reasoningEffort: "low" } },
+    { id: "high", settings: { reasoningEffort: "high" } },
+  ])
+
+  const arrayCaps = getModel(ctx, "array-caps")
+  assert.deepEqual(arrayCaps.limit, { context: 32768, output: 0 })
+  assert.deepEqual(arrayCaps.capabilities, { tools: true, input: ["text", "image"], output: ["text"] })
+})
+
+test("enriches LM Studio models via /api/v1/models and falls back to /api/v0/models", async (t) => {
+  const originalFetch = globalThis.fetch
+  const originalSetTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+  })
+  globalThis.fetch = async (url) => {
+    const href = String(url)
+    if (href === "http://provider.test/api/v1/models") {
+      return response({
+        models: [
+          {
+            key: "qwen-vl",
+            type: "llm",
+            max_context_length: 131072,
+            loaded_instances: [{ id: "inst-1", config: { context_length: 32768 } }],
+            capabilities: {
+              vision: true,
+              trained_for_tool_use: true,
+              reasoning: { allowed_options: ["low", "medium", "off"] },
+            },
+          },
+          {
+            key: "nomic-embed",
+            type: "embedding",
+          },
+        ],
+      })
+    }
+    return response({ data: [{ id: "qwen-vl" }, { id: "nomic-embed" }] }, true, { server: "LM-Studio" })
+  }
+  globalThis.setTimeout = (() => 1 as unknown as ReturnType<typeof setTimeout>) as unknown as typeof setTimeout
+  globalThis.clearTimeout = () => {}
+
+  const ctx = providerContext()
+  const stop = await plugin.setup(asPluginContext(ctx))
+  t.after(() => stop?.())
+
+  assert.deepEqual([...getLocal(ctx).models.keys()], ["qwen-vl"])
+  const qwen = getModel(ctx, "qwen-vl")
+  assert.deepEqual(qwen.limit, { context: 32768, output: 0 })
+  assert.deepEqual(qwen.capabilities, { tools: true, input: ["text", "image"], output: ["text"] })
+  assert.deepEqual(qwen.variants, [
+    { id: "low", settings: { reasoningEffort: "low" } },
+    { id: "medium", settings: { reasoningEffort: "medium" } },
+  ])
+})
+
+test("enriches single-model llama.cpp servers via meta and /props", async (t) => {
+  const originalFetch = globalThis.fetch
+  const originalSetTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+  })
+  globalThis.fetch = async (url) => {
+    const href = String(url)
+    if (href === "http://provider.test/props") {
+      return response({
+        default_generation_settings: { n_ctx: 16384 },
+        modalities: { vision: true },
+      })
+    }
+    return response({
+      data: [{ id: "llama-vision.gguf", owned_by: "llamacpp" }],
+    })
+  }
+  globalThis.setTimeout = (() => 1 as unknown as ReturnType<typeof setTimeout>) as unknown as typeof setTimeout
+  globalThis.clearTimeout = () => {}
+
+  const ctx = providerContext()
+  const stop = await plugin.setup(asPluginContext(ctx))
+  t.after(() => stop?.())
+
+  const llama = getModel(ctx, "llama-vision.gguf")
+  assert.deepEqual(llama.limit, { context: 16384, output: 0 })
+  assert.deepEqual(llama.capabilities, { tools: true, input: ["text", "image"], output: ["text"] })
+})
+
+test("falls back to LM Studio /api/v0/models when /api/v1/models returns 404", async (t) => {
+  const originalFetch = globalThis.fetch
+  const originalSetTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+  })
+  globalThis.fetch = async (url) => {
+    const href = String(url)
+    if (href === "http://provider.test/api/v1/models") {
+      return response({}, false)
+    }
+    if (href === "http://provider.test/api/v0/models") {
+      return response({
+        data: [
+          {
+            id: "gemma-vlm",
+            type: "vlm",
+            max_context_length: 131072,
+            loaded_context_length: 8192,
+            capabilities: ["vision", "tool_use"],
+          },
+        ],
+      })
+    }
+    return response({ data: [{ id: "gemma-vlm" }] }, true, { server: "LM-Studio" })
+  }
+  globalThis.setTimeout = (() => 1 as unknown as ReturnType<typeof setTimeout>) as unknown as typeof setTimeout
+  globalThis.clearTimeout = () => {}
+
+  const ctx = providerContext()
+  const stop = await plugin.setup(asPluginContext(ctx))
+  t.after(() => stop?.())
+
+  const gemma = getModel(ctx, "gemma-vlm")
+  assert.deepEqual(gemma.limit, { context: 8192, output: 0 })
+  assert.deepEqual(gemma.capabilities, { tools: true, input: ["text", "image"], output: ["text"] })
+})
