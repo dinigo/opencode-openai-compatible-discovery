@@ -106,20 +106,17 @@ Commits](https://www.conventionalcommits.org/) for commit messages and PR titles
 Use `feat`, `fix`, `perf`, or `revert` for changes to the published plugin; these trigger a patch release. CI-only
 (`ci`), documentation (`docs`), test-only (`test`), and maintenance (`chore`) changes do not bump the version.
 If several merges land before a release runs, semantic-release can publish them together from the latest `main` commit.
-It publishes via npm Trusted Publishing and creates the GitHub release. Tests and the smoke check run on the PR.
-The version in the repository's `package.json` is used for the initial publication; semantic-release updates it for
-publishing without committing a version bump. Update dependencies manually when needed; `bun audit` checks the Bun
-lockfile, including transitive dependencies.
+Semantic-release creates the version tag, publishes via npm Trusted Publishing, and creates the GitHub release.
+Tests and the smoke check run on the PR. Semantic-release updates the package version for publishing without committing
+a version bump. Update dependencies manually when needed; `bun audit` checks the Bun lockfile, including transitive
+dependencies.
 
 ### One-time setup
 
 1. Protect `main` with a required PR and the `Validate package` status check from GitHub Actions. Require branches to be
-   up to date before merging and disallow bypasses. Keep the repository Actions variable `NPM_RELEASES_ENABLED` unset
-   until bootstrap is complete.
-2. With the variable still unset, run **Actions → Release → Run workflow** on `main`. This only
-   builds the `npm-package` artifact. Download and unpack it, then publish the tarball once with an authenticated npm
-   account and 2FA: `npm publish ./opencode-openai-compatible-discovery-0.1.0.tgz --access public`. Create the GitHub
-   release `v0.1.0` on the exact commit used by that workflow run to establish the starting version.
+   up to date before merging and disallow bypasses.
+2. The Release workflow records the already-published npm version `0.1.0` in GitHub. It verifies the tarball's integrity
+   and creates the `v0.1.0` tag and GitHub release on the original commit. It does not publish that version again.
 3. Use the GitHub environment `npm`, restricted to `main` and without required reviewers. In the npm package's
    [Trusted Publishing settings](https://docs.npmjs.com/trusted-publishers/), authorize this repository's `release.yml`
    workflow and the `npm` environment, with permission for `npm publish`. Set `NPM_RELEASES_ENABLED=true` once ready,

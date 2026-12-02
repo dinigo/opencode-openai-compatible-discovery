@@ -12,28 +12,48 @@ concurrency:
   queue: max
 
 jobs:
-  bootstrap:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && vars.NPM_RELEASES_ENABLED != 'true'
+  initial-release:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: package.json
-      - run: |
-          mkdir -p "$RUNNER_TEMP/package"
-          bun pm pack --ignore-scripts --destination "$RUNNER_TEMP/package"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: npm-package
-          path: ${{ runner.temp }}/package/*.tgz
-          if-no-files-found: error
-          overwrite: true
+      - name: Record the original npm release in GitHub
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=v0.1.0
+          # This commit reproduces the exact tarball already published to npm.
+          commit=e280334f384b4ef84b42d605c876ce312ef3d4e4
+          integrity='sha512-X8asByWmxG6fyxZ91LDBP2J1RblWCYY4dtvmUVHkOD9G5dXpOgZCCQ4ruAct+zOisIb8SXHQjyFnflPJtvrQsA=='
+
+          refs=$(git ls-remote --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "refs/tags/$tag")
+          if [[ -n "$refs" ]]; then
+            tagged_commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
+            if [[ "$tagged_commit" != "$commit" ]]; then
+              echo "Tag $tag points to $tagged_commit, expected $commit." >&2
+              exit 1
+            fi
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease \
+              --jq '.isDraft == false and .isPrerelease == false' | grep -Fxq true; then
+              exit 0
+            fi
+          fi
+
+          published_integrity=$(curl -fsS 'https://registry.npmjs.org/opencode-openai-compatible-discovery/0.1.0' | jq -er .dist.integrity)
+          if [[ "$published_integrity" != "$integrity" ]]; then
+            echo "The published npm tarball does not match the recorded commit $commit." >&2
+            exit 1
+          fi
+          if [[ -z "$refs" ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$commit" >/dev/null
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
 
   release:
     if: github.ref == 'refs/heads/main' && vars.NPM_RELEASES_ENABLED == 'true'
+    needs: initial-release
     runs-on: ubuntu-latest
     environment: npm
     permissions:
