@@ -94,31 +94,34 @@ bun pm pack
 bun run test:package ./opencode-openai-compatible-discovery-0.1.0.tgz
 ```
 
-The smoke test requires OpenCode 2.4.3 on `PATH`. In CI, pre-commit runs first with Biome. Unit tests and the
-installed-package smoke test run in parallel after it passes. See the [OpenCode plugin guide](https://opencode.ai/docs/build/plugins)
+The smoke test requires OpenCode 2.4.3 on `PATH`. Start each change on a new branch from up-to-date `main` and submit
+it through a PR. On the PR, pre-commit runs first with Biome. Unit tests and the installed-package smoke test run in
+parallel after it passes. See the [OpenCode plugin guide](https://opencode.ai/docs/build/plugins)
 for the V2 plugin contract and [plugin management](https://opencode.ai/docs/plugins) for install, update, and removal commands.
 
 ## Releasing
 
-Use Conventional Commit titles for squash merges (`fix:`, `feat:`, `!` for breaking changes). Release Please proposes
-the version and changelog in a PR. Merge that PR after review; GitHub Actions validates the tarball and publishes it
-with npm Trusted Publishing. The publishing job uses the npm CLI for OIDC and provenance; CI builds the tarball with Bun.
-Update dependencies manually when needed; `bun audit` checks the Bun lockfile, including transitive dependencies.
+Once enabled, each merge into `main` queues a release. The workflow reserves the next patch version from the Git tags
+(for example, `v0.1.0` → `v0.1.1`), packs the merged commit with that version, and publishes it with npm Trusted
+Publishing. It then creates the GitHub release with generated release notes. Tests and the smoke check run on the PR.
+The version in the repository's `package.json` is used for the initial publication; automated releases set the version
+in CI without making a version-bump commit or PR. Update dependencies manually when needed; `bun audit` checks the Bun
+lockfile, including transitive dependencies.
 
 ### One-time setup
 
-1. Enable squash merges and use the PR title as the squash commit title. Protect `main` with a required PR and a
-   strict, up-to-date `Validate package` status check from GitHub Actions.
-2. Install a GitHub App on this repository only, with write permissions for Contents, Issues and Pull requests. Set the
-   repository Actions variable `RELEASE_APP_ID` and secret `RELEASE_APP_PRIVATE_KEY`. Keep `NPM_RELEASES_ENABLED` unset
+1. Protect `main` with a required PR and the `Validate package` status check from GitHub Actions. Require branches to be
+   up to date before merging and disallow bypasses. Keep the repository Actions variable `NPM_RELEASES_ENABLED` unset
    until bootstrap is complete.
-3. On the first green `main` commit, download its `npm-package` CI artifact and publish it once with an authenticated
-   npm account and 2FA: `npm publish ./opencode-openai-compatible-discovery-0.1.0.tgz --access public`. Create the
-   GitHub release `v0.1.0` on that exact commit to establish the Release Please baseline.
-4. Create the GitHub environment `npm`, restricted to `main` and without required reviewers. In the npm package's
+2. With the variable still unset, run **Actions → Release → Run workflow** on `main` with `retry_tag` empty. This only
+   builds the `npm-package` artifact. Download and unpack it, then publish the tarball once with an authenticated npm
+   account and 2FA: `npm publish ./opencode-openai-compatible-discovery-0.1.0.tgz --access public`. Create the GitHub
+   release `v0.1.0` on the exact commit used by that workflow run to establish the starting version.
+3. Use the GitHub environment `npm`, restricted to `main` and without required reviewers. In the npm package's
    [Trusted Publishing settings](https://docs.npmjs.com/trusted-publishers/), authorize this repository's `release.yml`
-   workflow and the `npm` environment, with permission for `npm publish`. Set `NPM_RELEASES_ENABLED=true` once ready.
+   workflow and the `npm` environment, with permission for `npm publish`. Set `NPM_RELEASES_ENABLED=true` once ready,
+   and publish the next version within two days to validate the trusted publisher configuration.
 
-If GitHub has created a release but npm publication failed, rerun **Release** via `workflow_dispatch` on `main` with
-`retry_tag` set to the existing tag. CI repacks and validates that tag before retrying. An already published version
-counts as success only if its registry integrity matches the validated tarball.
+If a release fails, rerun the **Release** workflow or use **Run workflow** on `main` with `retry_tag` set to the reserved
+tag. The workflow repacks that exact commit. An already published version counts as success only if its registry
+integrity matches the rebuilt tarball. Retrying an older version does not move npm's `latest` tag back.
