@@ -3,96 +3,26 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      retry_tag:
-        description: Existing version tag to retry (leave empty for the selected main commit)
-        type: string
 
 permissions:
   contents: read
-
-defaults:
-  run:
-    shell: bash
 
 concurrency:
   group: npm-release-main
   queue: max
 
 jobs:
-  plan:
-    if: >-
-      github.ref == 'refs/heads/main' && (vars.NPM_RELEASES_ENABLED == 'true' ||
-      (github.event_name == 'workflow_dispatch' && inputs.retry_tag == ''))
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    outputs:
-      ref: ${{ steps.version.outputs.sha }}
-      tag: ${{ steps.version.outputs.tag }}
-      version: ${{ steps.version.outputs.version }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - id: version
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASES_ENABLED: ${{ vars.NPM_RELEASES_ENABLED }}
-          RETRY_TAG: ${{ inputs.retry_tag }}
-        run: |
-          if [[ "$RELEASES_ENABLED" != true ]]; then
-            echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          stable_tag='^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$'
-          sha=$GITHUB_SHA
-          if [[ -n "$RETRY_TAG" ]]; then
-            [[ "$RETRY_TAG" =~ $stable_tag ]]
-            sha=$(git rev-parse --verify "refs/tags/$RETRY_TAG^{commit}")
-          fi
-          git merge-base --is-ancestor "$sha" refs/remotes/origin/main
-
-          if [[ -n "$RETRY_TAG" ]]; then
-            tag=$RETRY_TAG
-          else
-            tag=$(git tag --points-at "$sha" --sort=-version:refname | awk -v pattern="$stable_tag" '$0 ~ pattern && !found++')
-            if [[ -z "$tag" ]]; then
-              latest=$(git tag --sort=-version:refname | awk -v pattern="$stable_tag" '$0 ~ pattern && !found++')
-              if [[ ! "$latest" =~ $stable_tag ]]; then
-                echo 'Publish the initial npm version and create its GitHub release before enabling automation.' >&2
-                exit 1
-              fi
-              tag="v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
-              # Reserve this version for the commit so reruns always reuse it.
-              gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$sha" >/dev/null
-            fi
-          fi
-          {
-            echo "sha=$sha"
-            echo "tag=$tag"
-            echo "version=${tag#v}"
-          } >> "$GITHUB_OUTPUT"
-
-  package:
-    needs: plan
+  bootstrap:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && vars.NPM_RELEASES_ENABLED != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.plan.outputs.ref }}
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: package.json
-      - env:
-          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
-        run: |
-          if [[ -n "$RELEASE_VERSION" ]]; then
-            bun pm pkg set "version=$RELEASE_VERSION"
-          fi
+      - run: |
           mkdir -p "$RUNNER_TEMP/package"
           bun pm pack --ignore-scripts --destination "$RUNNER_TEMP/package"
       - uses: actions/upload-artifact@v7
@@ -102,63 +32,24 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  publish:
-    if: needs.plan.outputs.tag != ''
-    needs: [plan, package]
+  release:
+    if: github.ref == 'refs/heads/main' && vars.NPM_RELEASES_ENABLED == 'true'
     runs-on: ubuntu-latest
     environment: npm
     permissions:
+      contents: write
       id-token: write
-    outputs:
-      latest: ${{ steps.npm.outputs.latest }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: "26.14.0"
           package-manager-cache: false
-      - uses: actions/download-artifact@v8
+      - uses: cycjimmy/semantic-release-action@ad51787758d9654d5a75150a89a6fa9b3ccef95e # v8.1.4
         with:
-          name: npm-package
-      - id: npm
+          semantic_version: "25.0.9"
         env:
-          TAG: ${{ needs.plan.outputs.tag }}
-        run: |
-          packages=(*.tgz)
-          [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]]
-          manifest=$(tar -xOf "${packages[0]}" package/package.json)
-          name=$(jq -er .name <<< "$manifest")
-          version=$(jq -er .version <<< "$manifest")
-          [[ "$name" == opencode-openai-compatible-discovery && "v$version" == "$TAG" ]]
-          latest=$(npm view "$name@latest" version --prefer-online)
-          [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          dist_tag=latest
-          if [[ "$version" != "$latest" && $(printf '%s\n' "$version" "$latest" | sort -V | tail -n 1) == "$latest" ]]; then
-            dist_tag="release-$version"
-          fi
-          archive_integrity="sha512-$(openssl dgst -sha512 -binary "${packages[0]}" | openssl base64 -A)"
-          status=$(curl --silent --show-error --output "$RUNNER_TEMP/npm-version.json" --write-out '%{http_code}' "https://registry.npmjs.org/$name/$version")
-          case "$status" in
-            200) [[ $(jq -er .dist.integrity "$RUNNER_TEMP/npm-version.json") == "$archive_integrity" ]] ;;
-            404) npm publish "${packages[0]}" --access public --tag "$dist_tag" ;;
-            *) echo "Could not check npm version: HTTP $status" >&2; exit 1 ;;
-          esac
-          if [[ "$dist_tag" == latest ]]; then
-            echo 'latest=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'latest=false' >> "$GITHUB_OUTPUT"
-          fi
-
-  release:
-    needs: [plan, publish]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.plan.outputs.tag }}
-          LATEST: ${{ needs.publish.outputs.latest }}
-        run: |
-          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --latest="$LATEST"
-          fi
+          GITHUB_TOKEN: ${{ github.token }}
