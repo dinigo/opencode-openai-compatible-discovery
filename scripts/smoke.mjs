@@ -32,7 +32,7 @@ let logs = ""
 try {
   assert(process.argv[2], "Pass the npm pack archive as the first argument")
   const archive = resolve(process.argv[2])
-  execFileSync("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund", archive], {
+  execFileSync("bun", ["add", "--ignore-scripts", archive], {
     cwd: root,
     stdio: "inherit",
   })
@@ -81,8 +81,8 @@ try {
       signal: AbortSignal.timeout(2000),
     }).catch(() => undefined)
     if (response?.ok) {
-      const models = await response.json()
-      if (JSON.stringify(models).includes(model)) {
+      const { data: models } = await response.json()
+      if (models?.some((entry) => entry.providerID === "local" && entry.id === model)) {
         discovered = true
         break
       }

@@ -14,31 +14,59 @@ permissions:
   contents: read
 
 jobs:
-  validate:
-    name: Validate package
+  precommit:
+    name: Pre-commit
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
+      - &checkout
+        uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: pre-commit/action@v3.0.1
+
+  checks:
+    name: ${{ matrix.check }}
+    needs: precommit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [Unit tests, Package smoke test]
+    steps:
+      - *checkout
+      - uses: oven-sh/setup-bun@v2
         with:
-          node-version: "26.14.0"
-          package-manager-cache: false
-      - run: npm ci
-      - run: npm run lint
-      - run: npm run typecheck
-      - run: npm test
-      - run: |
+          bun-version-file: package.json
+      - if: matrix.check == 'Unit tests'
+        run: |
+          bun install --frozen-lockfile
+          bun test
+      - if: matrix.check == 'Package smoke test'
+        run: |
+          bun install --global --trust @opencode/cli@2.4.3 &
+          cli_install=$!
           mkdir -p "$RUNNER_TEMP/package"
-          npm pack --pack-destination "$RUNNER_TEMP/package"
-          npm install --global @opencode/cli@2.4.3
-          npm run test:package -- "$RUNNER_TEMP/package/"*.tgz
-      - if: github.event_name != 'pull_request'
+          bun pm pack --destination "$RUNNER_TEMP/package"
+          wait "$cli_install"
+          export PATH="$(bun pm bin --global):$PATH"
+          bun run test:package "$RUNNER_TEMP/package/"*.tgz
+      - if: matrix.check == 'Package smoke test' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v6
         with:
           name: npm-package
           path: ${{ runner.temp }}/package/*.tgz
           if-no-files-found: error
+
+  validate:
+    name: Validate package
+    if: always()
+    needs: [precommit, checks]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          PRECOMMIT: ${{ needs.precommit.result }}
+          CHECKS: ${{ needs.checks.result }}
+        run: 'test "$PRECOMMIT:$CHECKS" = success:success'

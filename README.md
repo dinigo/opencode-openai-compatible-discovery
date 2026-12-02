@@ -44,30 +44,28 @@ use `opencode-openai-compatible-discovery@0.1.0` to pin the first release once p
 ## Development
 
 ```sh
-npm ci
-npm run lint
-npm run typecheck
-npm test
-npm pack
-npm run test:package -- ./opencode-openai-compatible-discovery-0.1.0.tgz
+bun install --frozen-lockfile
+pre-commit run --all-files
+bun test
+bun pm pack
+bun run test:package ./opencode-openai-compatible-discovery-0.1.0.tgz
 ```
 
-Test a release using the installed package, not only a local linked copy. See the [OpenCode plugin guide](https://opencode.ai/docs/build/plugins)
+The smoke test requires OpenCode 2.4.3 on `PATH`. In CI, pre-commit runs first with Biome. Unit tests and the
+installed-package smoke test run in parallel after it passes. See the [OpenCode plugin guide](https://opencode.ai/docs/build/plugins)
 for the V2 plugin contract and [plugin management](https://opencode.ai/docs/plugins) for install, update, and removal commands.
 
 ## Releasing
 
 Use Conventional Commit titles for squash merges (`fix:`, `feat:`, `!` for breaking changes). Release Please proposes
 the version and changelog in a PR. Merge that PR after review; GitHub Actions validates the tarball and publishes it
-with npm Trusted Publishing. Dependency-only release PRs can merge without review when CI passes. A release mixing
-dependency updates and other changes still needs a maintainer. Dependabot major bumps, minor bumps of `0.x` and
-lockfile-only transitive updates need review. The npm package does not ship the repository lockfile.
+with npm Trusted Publishing. The publishing job uses the npm CLI for OIDC and provenance; CI builds the tarball with Bun.
+Update dependencies manually when needed; `bun audit` checks the Bun lockfile, including transitive dependencies.
 
 ### One-time setup
 
-1. Enable squash merges, auto-merge, Dependabot alerts and security updates in GitHub. Protect `main` with a required PR
-   and strict, up-to-date `Validate package` status check from GitHub Actions. Do not globally require human approvals
-   or give the release app bypass permissions: automatic merges must be able to pass the same checks.
+1. Enable squash merges and use the PR title as the squash commit title. Protect `main` with a required PR and a
+   strict, up-to-date `Validate package` status check from GitHub Actions.
 2. Install a GitHub App on this repository only, with write permissions for Contents, Issues and Pull requests. Set the
    repository Actions variable `RELEASE_APP_ID` and secret `RELEASE_APP_PRIVATE_KEY`. Keep `NPM_RELEASES_ENABLED` unset
    until bootstrap is complete.

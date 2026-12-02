@@ -2,7 +2,7 @@
   "$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
   "files": {
     "ignoreUnknown": true,
-    "includes": ["**", "!**/node_modules", "!**/package-lock.json", "!**/.beads", "!**/.agents", "!**/AGENTS.md"]
+    "includes": ["**", "!**/node_modules", "!**/bun.lock", "!**/.beads", "!**/.agents", "!**/AGENTS.md"]
   },
   "formatter": {
     "enabled": true,
