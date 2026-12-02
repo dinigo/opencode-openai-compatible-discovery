@@ -101,11 +101,14 @@ for the V2 plugin contract and [plugin management](https://opencode.ai/docs/plug
 
 ## Releasing
 
-Once enabled, each merge into `main` queues a release. The workflow reserves the next patch version from the Git tags
-(for example, `v0.1.0` → `v0.1.1`), packs the merged commit with that version, and publishes it with npm Trusted
-Publishing. It then creates the GitHub release with generated release notes. Tests and the smoke check run on the PR.
-The version in the repository's `package.json` is used for the initial publication; automated releases set the version
-in CI without making a version-bump commit or PR. Update dependencies manually when needed; `bun audit` checks the Bun
+Once enabled, each update to `main` triggers [semantic-release](https://semantic-release.org/). Use [Conventional
+Commits](https://www.conventionalcommits.org/) for commit messages and PR titles so squash merges preserve the type.
+Use `feat`, `fix`, `perf`, or `revert` for changes to the published plugin; these trigger a patch release. CI-only
+(`ci`), documentation (`docs`), test-only (`test`), and maintenance (`chore`) changes do not bump the version.
+If several merges land before a release runs, semantic-release can publish them together from the latest `main` commit.
+It publishes via npm Trusted Publishing and creates the GitHub release. Tests and the smoke check run on the PR.
+The version in the repository's `package.json` is used for the initial publication; semantic-release updates it for
+publishing without committing a version bump. Update dependencies manually when needed; `bun audit` checks the Bun
 lockfile, including transitive dependencies.
 
 ### One-time setup
@@ -113,7 +116,7 @@ lockfile, including transitive dependencies.
 1. Protect `main` with a required PR and the `Validate package` status check from GitHub Actions. Require branches to be
    up to date before merging and disallow bypasses. Keep the repository Actions variable `NPM_RELEASES_ENABLED` unset
    until bootstrap is complete.
-2. With the variable still unset, run **Actions → Release → Run workflow** on `main` with `retry_tag` empty. This only
+2. With the variable still unset, run **Actions → Release → Run workflow** on `main`. This only
    builds the `npm-package` artifact. Download and unpack it, then publish the tarball once with an authenticated npm
    account and 2FA: `npm publish ./opencode-openai-compatible-discovery-0.1.0.tgz --access public`. Create the GitHub
    release `v0.1.0` on the exact commit used by that workflow run to establish the starting version.
@@ -122,6 +125,5 @@ lockfile, including transitive dependencies.
    workflow and the `npm` environment, with permission for `npm publish`. Set `NPM_RELEASES_ENABLED=true` once ready,
    and publish the next version within two days to validate the trusted publisher configuration.
 
-If a release fails, rerun the **Release** workflow or use **Run workflow** on `main` with `retry_tag` set to the reserved
-tag. The workflow repacks that exact commit. An already published version counts as success only if its registry
-integrity matches the rebuilt tarball. Retrying an older version does not move npm's `latest` tag back.
+If the run fails before creating a tag, rerun **Release** on `main`. If a tag was created, check npm and GitHub Releases
+before retrying: semantic-release uses existing tags to decide which changes have already been released.
