@@ -7,8 +7,17 @@ import { publishSnapshot } from "./registry.ts"
 
 const DEFAULT_PROVIDER_ID = "local"
 const RUNTIME = "@opencode/ai/providers/openai-compatible"
-const REFRESH_MS = 60_000
-const TIMEOUT_MS = 3_000
+const DEFAULT_REFRESH_MS = 60_000
+const DEFAULT_TIMEOUT_MS = 3_000
+const MAX_TIMER_MS = 2_147_483_647
+
+function readDuration(value: unknown, fallback: number, option: string, providerID: string): number {
+  if (value === undefined) return fallback
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > MAX_TIMER_MS) {
+    throw new Error(`${option} for provider ${providerID} must be an integer from 1 to ${MAX_TIMER_MS} milliseconds`)
+  }
+  return value
+}
 
 function readProvider(options: Record<string, unknown>, baseURL: string) {
   const { providerID = DEFAULT_PROVIDER_ID, providerName, apiKey } = options
@@ -18,11 +27,14 @@ function readProvider(options: Record<string, unknown>, baseURL: string) {
   if (providerName !== undefined && (typeof providerName !== "string" || !providerName.trim())) {
     throw new Error("providerName must be a non-empty string")
   }
+  const id = Provider.ID.make(providerID.trim())
   return {
-    providerID: Provider.ID.make(providerID.trim()),
+    providerID: id,
     providerName: providerName?.trim(),
     baseURL: baseURL.trim().replace(/\/+$/, ""),
     apiKey: typeof apiKey === "string" ? apiKey.trim() : "",
+    refreshMs: readDuration(options.refreshMs, DEFAULT_REFRESH_MS, "refreshMs", id),
+    timeoutMs: readDuration(options.timeoutMs, DEFAULT_TIMEOUT_MS, "timeoutMs", id),
   }
 }
 
@@ -49,11 +61,12 @@ export default Plugin.define({
     const controller = new AbortController()
     const { signal } = controller
     const sources = await Promise.all(
-      providers.map(async ({ providerID, providerName, baseURL, apiKey }) => {
-        const load = () => discoverModels({ baseURL, apiKey, signal, timeoutMs: TIMEOUT_MS, providerID })
+      providers.map(async ({ providerID, providerName, baseURL, apiKey, refreshMs, timeoutMs }) => {
+        const load = () => discoverModels({ baseURL, apiKey, signal, timeoutMs, providerID })
         return {
           providerID,
           providerName,
+          refreshMs,
           settings: { baseURL, ...(apiKey ? { apiKey } : {}) },
           load,
           snapshot: await load(),
@@ -72,7 +85,7 @@ export default Plugin.define({
     const stopRefreshing = sources.map((source) =>
       startRefreshLifecycle({
         signal,
-        intervalMs: REFRESH_MS,
+        intervalMs: source.refreshMs,
         load: source.load,
         shouldPublish: (next) => snapshotsDiffer(source.snapshot, next),
         async publish(next: DiscoverySnapshot) {

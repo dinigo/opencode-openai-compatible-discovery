@@ -112,6 +112,56 @@ function model(id: string, overrides: Record<string, unknown> = {}) {
   }
 }
 
+test("uses independent discovery timing for the top-level provider and array entries", async (t) => {
+  const timeouts: number[] = []
+  const refreshDelays: number[] = []
+  const originalFetch = globalThis.fetch
+  const originalTimeout = AbortSignal.timeout
+  const originalSetTimeout = globalThis.setTimeout
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    AbortSignal.timeout = originalTimeout
+    globalThis.setTimeout = originalSetTimeout
+  })
+  globalThis.fetch = (async () => response({ data: [{ id: "alpha" }] })) as unknown as typeof fetch
+  AbortSignal.timeout = (ms) => {
+    timeouts.push(ms)
+    return new AbortController().signal
+  }
+  globalThis.setTimeout = ((_callback: () => void, ms: number) => {
+    refreshDelays.push(ms)
+    return 1 as unknown as ReturnType<typeof setTimeout>
+  }) as typeof setTimeout
+
+  const ctx = providerContext({
+    refreshMs: 30_000,
+    timeoutMs: 5_000,
+    providers: [
+      { providerID: "team", baseURL: "http://team.test/v1", refreshMs: 120_000, timeoutMs: 10_000 },
+      { providerID: "lab", baseURL: "http://lab.test/v1" },
+    ],
+  })
+  const stop = await plugin.setup?.(asPluginContext(ctx))
+  if (typeof stop === "function") await stop()
+
+  assert.deepEqual(timeouts, [5_000, 10_000, 3_000])
+  assert.deepEqual(refreshDelays, [30_000, 120_000, 60_000])
+})
+
+test("rejects invalid discovery timing before starting discovery", async () => {
+  for (const option of ["refreshMs", "timeoutMs"]) {
+    for (const value of [0, -1, 1.5, 2_147_483_648, "3000", null]) {
+      const ctx = providerContext({
+        baseURL: undefined,
+        providers: [{ providerID: "team", baseURL: "http://team.test/v1", [option]: value }],
+      })
+      await assert.rejects(async () => plugin.setup?.(asPluginContext(ctx)), {
+        message: `${option} for provider team must be an integer from 1 to 2147483647 milliseconds`,
+      })
+    }
+  }
+})
+
 test("removes a discovered model after an authoritative empty refresh", async (t) => {
   let inventory = [model("alpha")]
   let nextTimer: (() => void) | undefined
