@@ -24,7 +24,9 @@ Then configure the endpoint in `~/.config/opencode/opencode.jsonc`:
       "package": "opencode-openai-compatible-discovery@latest",
       "options": {
         "baseURL": "http://127.0.0.1:8001/v1",
-        "apiKey": "{env:LOCAL_LLM_API_KEY}"
+        "apiKey": "{env:LOCAL_LLM_API_KEY}",
+        "refreshMs": 30000,
+        "timeoutMs": 5000
       }
     }
   ]
@@ -33,15 +35,20 @@ Then configure the endpoint in `~/.config/opencode/opencode.jsonc`:
 
 `baseURL` is required. `apiKey` is optional; when provided, it is sent as a bearer token to inventory requests.
 The endpoint should return OpenAI-compatible model records from `GET <baseURL>/models`. Temporary discovery failures
-keep the last successfully published inventory. The plugin refreshes every minute. Tool calling defaults to enabled when
+keep the last successfully published inventory. Tool calling defaults to enabled when
 the inventory does not specify support; an endpoint can set `capabilities.tools: false` on a model to disable it.
+
+Each provider can set `refreshMs` (delay before the next discovery pass, default `60000`) and `timeoutMs` (timeout
+per discovery HTTP request, including metadata enrichment, default `3000`). Both are optional integers in milliseconds
+from `1` to `2147483647`. Discovery first runs immediately; the refresh delay applies after a pass finishes.
 
 By default, the provider has ID `local` and appears as **Local**. Set `providerID` to change the model prefix and
 `providerName` to change the display name. A custom ID without a display name uses the ID as its name. Select a model
 as `<providerID>/<model-id>`.
 
 For multiple endpoints, configure one plugin entry with a `providers` array. Use a unique `providerID` for each
-endpoint. If you also keep the top-level `baseURL`, it configures one additional provider.
+endpoint. If you also keep the top-level `baseURL`, it configures one additional provider. The top-level timing
+options apply only to that provider; entries in `providers` use their own values or the defaults.
 
 ```jsonc
 {
@@ -59,7 +66,9 @@ endpoint. If you also keep the top-level `baseURL`, it configures one additional
             "providerID": "team-llm",
             "providerName": "Team models",
             "baseURL": "https://llm.example.com/v1",
-            "apiKey": "{env:TEAM_LLM_API_KEY}"
+            "apiKey": "{env:TEAM_LLM_API_KEY}",
+            "refreshMs": 120000,
+            "timeoutMs": 10000
           }
         ]
       }
