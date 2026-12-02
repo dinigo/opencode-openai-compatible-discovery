@@ -2,13 +2,6 @@ name: CI
 on:
   pull_request:
     branches: [main]
-  push:
-    branches: [main]
-  workflow_call:
-    inputs:
-      ref:
-        type: string
-        required: true
 
 permissions:
   contents: read
@@ -22,7 +15,6 @@ jobs:
       - &checkout
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
       - uses: pre-commit/action@v3.0.1
 
@@ -49,16 +41,10 @@ jobs:
           bun install --global --trust @opencode/cli@2.4.3 &
           cli_install=$!
           mkdir -p "$RUNNER_TEMP/package"
-          bun pm pack --destination "$RUNNER_TEMP/package"
+          bun pm pack --ignore-scripts --destination "$RUNNER_TEMP/package"
           wait "$cli_install"
           export PATH="$(bun pm bin --global):$PATH"
           bun run test:package "$RUNNER_TEMP/package/"*.tgz
-      - if: matrix.check == 'Package smoke test' && github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v7
-        with:
-          name: npm-package
-          path: ${{ runner.temp }}/package/*.tgz
-          if-no-files-found: error
 
   validate:
     name: Validate package
