@@ -251,6 +251,34 @@ test("limits discovery to exact configured IDs on startup and refresh", async (t
   assert.deepEqual([...getLocal(ctx).models.keys()], ["manual"])
 })
 
+test("publishes configured thinking variants for the exact discovered model ID", async (t) => {
+  t.mock.method(globalThis, "fetch", async () =>
+    response({
+      data: [
+        { id: "Qwen-4", reasoning: { efforts: ["medium"] } },
+        { id: "qwen-4", reasoning: { efforts: ["medium"] } },
+        { id: "disabled", reasoning: { efforts: ["high"] } },
+      ],
+    }),
+  )
+
+  const ctx = providerContext({
+    thinking: { "Qwen-4": ["off", "low", "xhigh", "low", "vendor/high"], disabled: [], missing: ["high"] },
+  })
+  const cleanup = await plugin.setup(asPluginContext(ctx))
+  t.after(() => cleanup?.())
+
+  assert.deepEqual(getModel(ctx, "Qwen-4").variants, [
+    { id: "off", settings: {}, body: { chat_template_kwargs: { enable_thinking: false } } },
+    { id: "low", settings: {}, body: { chat_template_kwargs: { reasoning_effort: "low" } } },
+    { id: "xhigh", settings: {}, body: { chat_template_kwargs: { reasoning_effort: "xhigh" } } },
+    { id: "vendor/high", settings: {}, body: { chat_template_kwargs: { reasoning_effort: "vendor/high" } } },
+  ])
+  assert.deepEqual(getModel(ctx, "qwen-4").variants, [{ id: "medium", settings: { reasoningEffort: "medium" } }])
+  assert.deepEqual(getModel(ctx, "disabled").variants, [])
+  assert.equal(getLocal(ctx).models.has("missing"), false)
+})
+
 test("does not invent reasoning variants when optional status discovery fails", async (t) => {
   const originalFetch = globalThis.fetch
   const originalSetTimeout = globalThis.setTimeout

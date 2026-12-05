@@ -40,6 +40,7 @@ Then configure the endpoint in `~/.config/opencode/opencode.jsonc`:
 | `providerID`    | `local`                                         | Unique provider ID and model prefix (`<providerID>/<model-id>`).                             |
 | `providerName`  | `Local` for `local`; otherwise the `providerID` | Display name for a new provider. An existing name is preserved unless explicitly overridden. |
 | `includeModels` | All discoverable chat models                    | Optional list of exact model IDs to discover for this provider.                              |
+| `thinking`      | Use discovered variants                         | Optional map from exact model IDs to lists of thinking variants.                             |
 | `refreshMs`     | `60000` (60 seconds)                            | Wait after a discovery pass finishes before starting the next one.                           |
 | `timeoutMs`     | `3000` (3 seconds)                              | Timeout per discovery HTTP request, including requests to enrich metadata.                   |
 | `providers`     | None                                            | Optional array of provider configurations; available only at the top level of `options`.     |
@@ -52,12 +53,26 @@ Use `includeModels` to limit which models from a shared endpoint appear in OpenC
 match the `id` returned by `/models`, without an added provider prefix. An empty list discovers no models and leaves
 manually configured models alone. The filter applies on startup and on every refresh.
 
+Use `thinking` when an endpoint accepts thinking controls but does not advertise them. For example, add this to the
+plugin options for the oMLX endpoint:
+
+```jsonc
+"thinking": {
+  "Qwen-4": ["off", "low", "high", "xhigh"]
+}
+```
+
+For each listed model, this replaces the discovered variants. `off` sends
+`chat_template_kwargs.enable_thinking: false`; every other variant sends its name as
+`chat_template_kwargs.reasoning_effort`. Use an empty list to suppress variants for a model. This setting applies only
+to models discovered by the plugin for that endpoint; it does not add models or change explicitly configured models.
+
 Both `refreshMs` and `timeoutMs` must be integers in milliseconds from `1` to `2147483647`. The first discovery pass
 runs immediately.
 
 For multiple endpoints, configure one plugin entry with a `providers` array. Use a unique `providerID` for each
 endpoint. If you also keep the top-level `baseURL`, it configures one additional provider. The top-level filter and
-timing options apply only to that provider; entries in `providers` use their own values or the defaults.
+timing options and `thinking` apply only to that provider; entries in `providers` use their own values or the defaults.
 
 ```jsonc
 {
