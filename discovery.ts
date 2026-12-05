@@ -18,11 +18,17 @@ interface DiscoverModelsOptions {
   timeoutMs: number
   providerID: Provider.ID
   includeModels?: ReadonlySet<string>
+  thinking?: ReadonlyMap<string, readonly string[]>
 }
 
 const ZERO_COST = 0 as Model.Info["cost"][number]["input"]
 
-function projectModel(id: string, metadata: NormalizedModelMetadata, providerID: Provider.ID): Model.Info {
+function projectModel(
+  id: string,
+  metadata: NormalizedModelMetadata,
+  providerID: Provider.ID,
+  configuredEfforts: readonly string[] | undefined,
+): Model.Info {
   const modelID = id as Model.ID
   const supportsImages = metadata.supportsImages === true
   const supportsTools = metadata.supportsTools ?? true
@@ -41,9 +47,15 @@ function projectModel(id: string, metadata: NormalizedModelMetadata, providerID:
     limit: { context: metadata.contextLimit ?? 0, output: metadata.outputLimit ?? 0 },
     capabilities: { tools: supportsTools, input: supportsImages ? ["text", "image"] : ["text"], output: ["text"] },
     time: { released: 0 },
-    variants: [...new Set(efforts)]
-      .filter((effort) => effort.trim().length > 0)
-      .map((effort) => ({ id: effort as Model.VariantID, settings: { reasoningEffort: effort } })),
+    variants: configuredEfforts
+      ? configuredEfforts.map((effort) => ({
+          id: effort as Model.VariantID,
+          settings: {},
+          body: { chat_template_kwargs: effort === "off" ? { enable_thinking: false } : { reasoning_effort: effort } },
+        }))
+      : [...new Set(efforts)]
+          .filter((effort) => effort.trim().length > 0)
+          .map((effort) => ({ id: effort as Model.VariantID, settings: { reasoningEffort: effort } })),
   }
 }
 
@@ -51,13 +63,14 @@ function normalizeInventory(
   entries: readonly RawModelEntry[],
   enrichment: ReadonlyMap<string, NormalizedModelMetadata> | undefined,
   providerID: Provider.ID,
+  thinkingByModel?: ReadonlyMap<string, readonly string[]>,
 ): Model.Info[] {
   const models = new Map<string, Model.Info>()
   for (const entry of entries) {
     if (typeof entry?.id !== "string" || !entry.id.trim()) continue
     const metadata = mergeMetadata(extractInlineMetadata(entry), enrichment?.get(entry.id))
     if (metadata.isChat === false) continue
-    models.set(entry.id, projectModel(entry.id, metadata, providerID))
+    models.set(entry.id, projectModel(entry.id, metadata, providerID, thinkingByModel?.get(entry.id)))
   }
   return [...models.values()].sort((a, b) => a.id.localeCompare(b.id))
 }
@@ -92,6 +105,7 @@ export async function discoverModels({
   timeoutMs,
   providerID,
   includeModels,
+  thinking,
 }: DiscoverModelsOptions): Promise<DiscoverySnapshot> {
   const fetchJSON = (url: string) => loadJSON(url, apiKey, signal, timeoutMs)
   const inventory = await fetchJSON(`${baseURL}/models`)
@@ -111,6 +125,6 @@ export async function discoverModels({
     return { available: false, reason: "aborted" }
   }
 
-  const models = normalizeInventory(entries, enrichment, providerID)
+  const models = normalizeInventory(entries, enrichment, providerID, thinking)
   return { available: true, models: includeModels ? models.filter(({ id }) => includeModels.has(id)) : models }
 }

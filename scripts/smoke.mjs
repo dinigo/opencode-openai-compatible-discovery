@@ -13,6 +13,7 @@ const fixtures = [
   { path: "/team/v1", id: "team-llm", name: "Team models", model: "shared-model", includeModels: ["shared-model"] },
   { path: "/lab/v1", id: "lab-llm", name: "lab-llm", model: "shared-model" },
 ]
+const [local] = fixtures
 const root = await mkdtemp(join(tmpdir(), "opencode-plugin-smoke-"))
 const inventory = createServer((request, response) => {
   const fixture = fixtures.find(({ path }) => request.url === `${path}/models`)
@@ -55,6 +56,7 @@ try {
             baseURL: `http://127.0.0.1:${inventoryPort}/v1`,
             apiKey: token,
             refreshMs: 250,
+            thinking: { [local.model]: ["off", "low"] },
             providers: fixtures.slice(1).map(({ path, id, name, includeModels }) => ({
               baseURL: `http://127.0.0.1:${inventoryPort}${path}`,
               apiKey: token,
@@ -115,11 +117,21 @@ try {
           providers.some((entry) => entry.id === id && entry.name === name) &&
           models.some((entry) => entry.providerID === id && entry.id === model) &&
           models.some((entry) => entry.providerID === id && entry.id === "extra-model") === !includeModels,
+      ) &&
+      models.some(
+        ({ providerID, id, variants }) =>
+          providerID === local.id &&
+          id === local.model &&
+          variants?.some(
+            (variant) => variant.id === "off" && variant.body?.chat_template_kwargs?.enable_thinking === false,
+          ) &&
+          variants?.some(
+            (variant) => variant.id === "low" && variant.body?.chat_template_kwargs?.reasoning_effort === "low",
+          ),
       ),
     "register the expected providers and models",
   )
 
-  const [local] = fixtures
   const previousModel = local.model
   local.model = "refreshed-model"
   await waitForRegistry(

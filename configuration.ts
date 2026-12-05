@@ -15,7 +15,7 @@ function readDuration(value: unknown, fallback: number, option: string, provider
 }
 
 function readProvider(options: Record<string, unknown>, baseURL: string) {
-  const { providerID = DEFAULT_PROVIDER_ID, providerName, apiKey, includeModels } = options
+  const { providerID = DEFAULT_PROVIDER_ID, providerName, apiKey, includeModels, thinking } = options
   if (typeof providerID !== "string" || !/^[\w.-]+$/.test(providerID.trim())) {
     throw new Error("providerID must contain only letters, digits, underscores, hyphens, or dots")
   }
@@ -29,6 +29,20 @@ function readProvider(options: Record<string, unknown>, baseURL: string) {
   ) {
     throw new Error(`includeModels for provider ${id} must be an array of non-empty model IDs`)
   }
+  if (thinking !== undefined && !isRecord(thinking)) {
+    throw new Error(`thinking for provider ${id} must be an object keyed by model ID`)
+  }
+  const thinkingByModel = new Map<string, readonly string[]>()
+  for (const [modelID, efforts] of Object.entries(thinking ?? {})) {
+    if (
+      !modelID.trim() ||
+      !Array.isArray(efforts) ||
+      efforts.some((effort) => typeof effort !== "string" || !effort.trim() || effort.includes("#"))
+    ) {
+      throw new Error(`thinking for provider ${id} must map non-empty model IDs to arrays of variant IDs`)
+    }
+    thinkingByModel.set(modelID, [...new Set<string>(efforts)])
+  }
   return {
     providerID: id,
     providerName: providerName?.trim(),
@@ -37,6 +51,7 @@ function readProvider(options: Record<string, unknown>, baseURL: string) {
     refreshMs: readDuration(options.refreshMs, DEFAULT_REFRESH_MS, "refreshMs", id),
     timeoutMs: readDuration(options.timeoutMs, DEFAULT_TIMEOUT_MS, "timeoutMs", id),
     includeModels: includeModels === undefined ? undefined : new Set<string>(includeModels),
+    thinking: thinkingByModel,
   }
 }
 
